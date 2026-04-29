@@ -5,6 +5,9 @@ import path from "node:path";
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  server: {
+    allowedHosts: ["demo.localtest.me", ".localtest.me"],
+  },
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),

@@ -9,6 +9,10 @@ insert into storage.buckets (id, name, public)
 values ('menu-images', 'menu-images', true)
 on conflict (id) do nothing;
 
+insert into storage.buckets (id, name, public)
+values ('restaurant-branding', 'restaurant-branding', true)
+on conflict (id) do nothing;
+
 create table if not exists public.tenants (
   id uuid primary key default gen_random_uuid(),
   name text not null,
@@ -45,8 +49,11 @@ create table if not exists public.restaurants (
   open_hours text,
   delivery_eta_minutes int not null default 35,
   qr_code_url text,
+  brand_logo_url text,
   created_at timestamptz not null default now()
 );
+
+alter table public.restaurants add column if not exists brand_logo_url text;
 
 create table if not exists public.subscription_plans (
   id uuid primary key default gen_random_uuid(),
@@ -82,8 +89,11 @@ create table if not exists public.menu_items (
   price numeric(10, 2) not null,
   image_url text,
   is_available boolean not null default true,
+  sort_order int not null default 0,
   created_at timestamptz not null default now()
 );
+
+alter table public.menu_items add column if not exists sort_order int not null default 0;
 
 create table if not exists public.deals (
   id uuid primary key default gen_random_uuid(),
@@ -165,6 +175,8 @@ create or replace function public.is_platform_admin()
 returns boolean
 language sql
 stable
+security definer
+set search_path = public
 as $$
   select exists(
     select 1
@@ -177,6 +189,8 @@ create or replace function public.is_tenant_member(target_tenant uuid)
 returns boolean
 language sql
 stable
+security definer
+set search_path = public
 as $$
   select exists(
     select 1
@@ -235,6 +249,19 @@ drop policy if exists restaurants_select on public.restaurants;
 create policy restaurants_select on public.restaurants
 for select
 using (public.is_platform_admin() or public.is_tenant_member(tenant_id));
+
+drop policy if exists restaurants_public_read on public.restaurants;
+create policy restaurants_public_read on public.restaurants
+for select
+to anon, authenticated
+using (
+  exists (
+    select 1
+    from public.tenants t
+    where t.id = restaurants.tenant_id
+      and t.status = 'active'
+  )
+);
 
 drop policy if exists restaurants_mutate on public.restaurants;
 create policy restaurants_mutate on public.restaurants
@@ -335,6 +362,7 @@ using (public.is_platform_admin() or public.is_tenant_member(tenant_id) or auth_
 drop policy if exists customers_insert on public.customers;
 create policy customers_insert on public.customers
 for insert
+to anon, authenticated
 with check (true);
 
 drop policy if exists customers_update on public.customers;
@@ -389,13 +417,56 @@ using (
 drop policy if exists order_items_insert on public.order_items;
 create policy order_items_insert on public.order_items
 for insert
-with check (
-  exists (
-    select 1
-    from public.orders o
-    where o.id = order_id
-  )
-);
+to anon, authenticated
+with check (true);
+
+create or replace function public.get_guest_order_progress(p_order_number text, p_customer_email text)
+returns table (
+  order_number text,
+  status text,
+  payment_status text,
+  total_amount numeric,
+  delivery_eta_minutes int,
+  created_at timestamptz,
+  restaurant_phone text,
+  items jsonb
+)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select
+    o.order_number,
+    o.status,
+    o.payment_status,
+    o.total_amount,
+    o.delivery_eta_minutes,
+    o.created_at,
+    coalesce(r.phone, '') as restaurant_phone,
+    coalesce(
+      (
+        select jsonb_agg(
+          jsonb_build_object(
+            'item_name', oi.item_name,
+            'quantity', oi.quantity,
+            'unit_price', oi.unit_price
+          )
+        )
+        from public.order_items oi
+        where oi.order_id = o.id
+      ),
+      '[]'::jsonb
+    ) as items
+  from public.orders o
+  join public.customers c on c.id = o.customer_id
+  left join public.restaurants r on r.tenant_id = o.tenant_id
+  where o.order_number = p_order_number
+    and lower(coalesce(c.email, '')) = lower(coalesce(p_customer_email, ''))
+  limit 1;
+$$;
+
+grant execute on function public.get_guest_order_progress(text, text) to anon, authenticated;
 
 drop policy if exists storage_menu_images_public_read on storage.objects;
 create policy storage_menu_images_public_read on storage.objects
@@ -412,3 +483,19 @@ create policy storage_menu_images_update_auth on storage.objects
 for update
 using (bucket_id = 'menu-images' and auth.uid() is not null)
 with check (bucket_id = 'menu-images' and auth.uid() is not null);
+
+drop policy if exists storage_restaurant_branding_public_read on storage.objects;
+create policy storage_restaurant_branding_public_read on storage.objects
+for select
+using (bucket_id = 'restaurant-branding');
+
+drop policy if exists storage_restaurant_branding_insert_auth on storage.objects;
+create policy storage_restaurant_branding_insert_auth on storage.objects
+for insert
+with check (bucket_id = 'restaurant-branding' and auth.uid() is not null);
+
+drop policy if exists storage_restaurant_branding_update_auth on storage.objects;
+create policy storage_restaurant_branding_update_auth on storage.objects
+for update
+using (bucket_id = 'restaurant-branding' and auth.uid() is not null)
+with check (bucket_id = 'restaurant-branding' and auth.uid() is not null);

@@ -27,7 +27,13 @@ export function RequireGuest() {
     if (role === "restaurant") {
       return <Navigate to="/restaurant/dashboard" replace />;
     }
-    return <Navigate to="/auth/login" replace />;
+    if (role === "client") {
+      return <Navigate to="/client/dashboard" replace />;
+    }
+    if (role === "admin") {
+      return <Navigate to="/admin" replace />;
+    }
+    return <Navigate to="/" replace />;
   }
   return <Outlet />;
 }
@@ -48,7 +54,13 @@ export function RequireRole({ allowed }: { allowed: UserRole[] }) {
     if (role === "restaurant") {
       return <Navigate to="/restaurant/dashboard" replace />;
     }
-    return <Navigate to="/auth/login" replace />;
+    if (role === "client") {
+      return <Navigate to="/client/dashboard" replace />;
+    }
+    if (role === "admin") {
+      return <Navigate to="/admin" replace />;
+    }
+    return <Navigate to="/" replace />;
   }
   return <Outlet />;
 }

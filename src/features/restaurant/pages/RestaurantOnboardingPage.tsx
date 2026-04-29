@@ -1,18 +1,22 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { ChevronDown, Pencil, Trash2 } from "lucide-react";
 import { NavLink } from "react-router-dom";
+import { Button } from "@/components/ui/button";
 import { ShellCard } from "@/components/ui/ShellCard";
 import {
   deleteRestaurantMenuItemForOwner,
   deleteRestaurantDealForOwner,
+  getRestaurantBrandLogoForOwner,
   getRestaurantDealsForOwner,
   getRestaurantMenuItemsForOwner,
   getRestaurantSchedule,
   getRestaurantSetupProgress,
   insertRestaurantDeal,
   insertRestaurantMenuItem,
+  updateRestaurantBrandLogoForOwner,
   updateRestaurantMenuItemForOwner,
   updateRestaurantDealForOwner,
+  uploadRestaurantBrandLogo,
   uploadRestaurantMenuImage,
   type RestaurantSchedule,
   updateRestaurantSchedule,
@@ -41,22 +45,41 @@ export function RestaurantOnboardingPage() {
     openingTime: "",
     closingTime: "",
     deliveryEtaMinutes: 35,
+    deliveryPrice: 250,
+    restaurantAddress: "",
   });
+  const [brandLogoFile, setBrandLogoFile] = useState<File | null>(null);
+  const [brandLogoUrl, setBrandLogoUrl] = useState("");
   const [isScheduleEditing, setIsScheduleEditing] = useState(true);
-  const [menuForm, setMenuForm] = useState({ name: "", price: "", description: "" });
+  const [menuForm, setMenuForm] = useState({ name: "", price: "", description: "", isAvailable: true });
   const [menuImageFile, setMenuImageFile] = useState<File | null>(null);
   const [addedMenuItems, setAddedMenuItems] = useState<
-    Array<{ id: string; imageUrl: string; name: string; price: number; description: string }>
+    Array<{ id: string; imageUrl: string; name: string; price: number; description: string; isAvailable: boolean }>
   >([]);
   const [editingMenuItemId, setEditingMenuItemId] = useState<string | null>(null);
-  const [dealForm, setDealForm] = useState({ title: "", menuItemIds: [] as string[], dealPrice: "", description: "" });
+  const [dealForm, setDealForm] = useState({
+    title: "",
+    menuItemIds: [] as string[],
+    dealPrice: "",
+    description: "",
+    isActive: true,
+  });
   const [addedDeals, setAddedDeals] = useState<
-    Array<{ id: string; title: string; dealPrice: number; description: string; dishIds: string[]; dishNames: string[] }>
+    Array<{
+      id: string;
+      title: string;
+      dealPrice: number;
+      description: string;
+      dishIds: string[];
+      dishNames: string[];
+      isActive: boolean;
+    }>
   >([]);
   const [editingDealId, setEditingDealId] = useState<string | null>(null);
   const [dealDishDropdownOpen, setDealDishDropdownOpen] = useState(false);
 
   const [scheduleMsg, setScheduleMsg] = useState<string | null>(null);
+  const [brandLogoMsg, setBrandLogoMsg] = useState<string | null>(null);
   const [menuMsg, setMenuMsg] = useState<string | null>(null);
   const [dealMsg, setDealMsg] = useState<string | null>(null);
 
@@ -66,6 +89,13 @@ export function RestaurantOnboardingPage() {
     }
     return URL.createObjectURL(menuImageFile);
   }, [menuImageFile]);
+
+  const brandLogoPreviewUrl = useMemo(() => {
+    if (!brandLogoFile) {
+      return "";
+    }
+    return URL.createObjectURL(brandLogoFile);
+  }, [brandLogoFile]);
 
   const loadProgress = useCallback(() => {
     void getRestaurantSetupProgress().then((result) => {
@@ -80,7 +110,7 @@ export function RestaurantOnboardingPage() {
   }, []);
 
   const loadMenuItems = useCallback(() => {
-    void getRestaurantMenuItemsForOwner().then((result) => {
+    void getRestaurantMenuItemsForOwner({ includeUnavailable: true }).then((result) => {
       if (!result.error) {
         setAddedMenuItems(result.data);
       }
@@ -114,6 +144,7 @@ export function RestaurantOnboardingPage() {
       }
       setScheduleForm(result.data);
       const hasSavedData =
+        result.data.restaurantAddress.trim().length > 0 ||
         result.data.openingDays.length > 0 ||
         result.data.openingTime.length > 0 ||
         result.data.closingTime.length > 0;
@@ -122,12 +153,22 @@ export function RestaurantOnboardingPage() {
   }, []);
 
   useEffect(() => {
+    void getRestaurantBrandLogoForOwner().then((result) => {
+      if (result.error) return;
+      setBrandLogoUrl(result.data ?? "");
+    });
+  }, []);
+
+  useEffect(() => {
     return () => {
       if (menuImagePreviewUrl) {
         URL.revokeObjectURL(menuImagePreviewUrl);
       }
+      if (brandLogoPreviewUrl) {
+        URL.revokeObjectURL(brandLogoPreviewUrl);
+      }
     };
-  }, [menuImagePreviewUrl]);
+  }, [menuImagePreviewUrl, brandLogoPreviewUrl]);
 
   const selectedDaysLabel = useMemo(() => {
     if (scheduleForm.openingDays.length === 0) {
@@ -156,11 +197,22 @@ export function RestaurantOnboardingPage() {
       setScheduleMsg("Enter a valid delivery ETA in minutes.");
       return;
     }
+    if (!scheduleForm.restaurantAddress.trim()) {
+      setScheduleMsg("Enter restaurant location/address.");
+      return;
+    }
+    const deliveryPrice = Number(scheduleForm.deliveryPrice);
+    if (!Number.isFinite(deliveryPrice) || deliveryPrice < 0 || deliveryPrice > 1_000_000) {
+      setScheduleMsg("Enter a valid delivery price in PKR (0 or more).");
+      return;
+    }
     const result = await updateRestaurantSchedule({
       openingDays: scheduleForm.openingDays,
       openingTime: scheduleForm.openingTime,
       closingTime: scheduleForm.closingTime,
       deliveryEtaMinutes: Math.round(eta),
+      deliveryPrice: Math.round(deliveryPrice * 100) / 100,
+      restaurantAddress: scheduleForm.restaurantAddress.trim(),
     });
     if (result.error) {
       setScheduleMsg(result.error);
@@ -199,16 +251,43 @@ export function RestaurantOnboardingPage() {
       name: menuForm.name.trim(),
       price,
       description: menuForm.description.trim(),
+      isAvailable: menuForm.isAvailable,
     });
     if (result.error) {
       setMenuMsg(result.error);
       return;
     }
     setMenuMsg("Menu item added.");
-    setMenuForm({ name: "", price: "", description: "" });
+    setMenuForm({ name: "", price: "", description: "", isAvailable: true });
     setMenuImageFile(null);
     loadProgress();
     loadMenuItems();
+  };
+
+  const onSaveBrandLogo = async (e: FormEvent) => {
+    e.preventDefault();
+    setBrandLogoMsg(null);
+    if (!brandLogoFile) {
+      setBrandLogoMsg("Select a logo image first.");
+      return;
+    }
+
+    const uploadResult = await uploadRestaurantBrandLogo(brandLogoFile);
+    if (uploadResult.error || !uploadResult.imageUrl) {
+      setBrandLogoMsg(uploadResult.error ?? "Unable to upload logo.");
+      return;
+    }
+
+    const updateResult = await updateRestaurantBrandLogoForOwner(uploadResult.imageUrl);
+    if (updateResult.error) {
+      setBrandLogoMsg(updateResult.error);
+      return;
+    }
+
+    setBrandLogoUrl(uploadResult.imageUrl);
+    setBrandLogoFile(null);
+    setBrandLogoMsg("Brand logo saved.");
+    loadProgress();
   };
 
   const onAddDeal = async (e: FormEvent) => {
@@ -232,13 +311,14 @@ export function RestaurantOnboardingPage() {
       menuItemIds: dealForm.menuItemIds,
       dealPrice,
       description: dealForm.description.trim(),
+      isActive: dealForm.isActive,
     });
     if (result.error) {
       setDealMsg(result.error);
       return;
     }
     setDealMsg("Deal added.");
-    setDealForm({ title: "", menuItemIds: [], dealPrice: "", description: "" });
+    setDealForm({ title: "", menuItemIds: [], dealPrice: "", description: "", isActive: true });
     setEditingDealId(null);
     setDealDishDropdownOpen(false);
     loadProgress();
@@ -251,6 +331,7 @@ export function RestaurantOnboardingPage() {
     dealPrice: number;
     description: string;
     dishIds: string[];
+    isActive: boolean;
   }) => {
     setEditingDealId(deal.id);
     setDealForm({
@@ -258,6 +339,7 @@ export function RestaurantOnboardingPage() {
       menuItemIds: deal.dishIds,
       dealPrice: String(deal.dealPrice),
       description: deal.description,
+      isActive: deal.isActive,
     });
     setDealMsg("Editing selected deal. Update fields, then click Save changes.");
   };
@@ -284,6 +366,7 @@ export function RestaurantOnboardingPage() {
       dealPrice,
       description: dealForm.description.trim(),
       menuItemIds: dealForm.menuItemIds,
+      isActive: dealForm.isActive,
     });
     if (result.error) {
       setDealMsg(result.error);
@@ -291,7 +374,7 @@ export function RestaurantOnboardingPage() {
     }
     setDealMsg("Deal updated.");
     setEditingDealId(null);
-    setDealForm({ title: "", menuItemIds: [], dealPrice: "", description: "" });
+    setDealForm({ title: "", menuItemIds: [], dealPrice: "", description: "", isActive: true });
     setDealDishDropdownOpen(false);
     loadDeals();
   };
@@ -307,7 +390,7 @@ export function RestaurantOnboardingPage() {
     setDealMsg("Deal removed.");
     if (editingDealId === id) {
       setEditingDealId(null);
-      setDealForm({ title: "", menuItemIds: [], dealPrice: "", description: "" });
+      setDealForm({ title: "", menuItemIds: [], dealPrice: "", description: "", isActive: true });
     }
     loadDeals();
     loadProgress();
@@ -327,17 +410,24 @@ export function RestaurantOnboardingPage() {
     if (editingMenuItemId === id) {
       setEditingMenuItemId(null);
     }
-    setMenuMsg("Menu item removed.");
+    setMenuMsg("Menu item removed from added items.");
     loadMenuItems();
     loadProgress();
   };
 
-  const onEditMenuItem = (item: { id: string; name: string; price: number; description: string }) => {
+  const onEditMenuItem = (item: {
+    id: string;
+    name: string;
+    price: number;
+    description: string;
+    isAvailable: boolean;
+  }) => {
     setEditingMenuItemId(item.id);
     setMenuForm({
       name: item.name,
       price: String(item.price),
       description: item.description,
+      isAvailable: item.isAvailable,
     });
     setMenuMsg("Editing selected item. Update fields, then click Save changes.");
   };
@@ -361,6 +451,7 @@ export function RestaurantOnboardingPage() {
       name: menuForm.name.trim(),
       price,
       description: menuForm.description.trim(),
+      isAvailable: menuForm.isAvailable,
     });
     if (result.error) {
       setMenuMsg(result.error);
@@ -368,14 +459,14 @@ export function RestaurantOnboardingPage() {
     }
     setMenuMsg("Menu item updated.");
     setEditingMenuItemId(null);
-    setMenuForm({ name: "", price: "", description: "" });
+    setMenuForm({ name: "", price: "", description: "", isAvailable: true });
     loadMenuItems();
   };
 
   const setupComplete = progress.completed === progress.total && progress.total > 0;
 
   return (
-    <main className="mx-auto max-w-4xl space-y-6 px-4 py-10 md:px-8">
+    <main className="mx-auto max-w-7xl space-y-6 px-4 py-10 md:px-8">
       <ShellCard>
         <h1 className="text-2xl font-semibold">Restaurant setup wizard</h1>
         <p className="mt-2 text-sm text-slate-300">
@@ -422,9 +513,47 @@ export function RestaurantOnboardingPage() {
 
       <ShellCard>
         <h2 className="text-lg font-semibold">Quick actions</h2>
-        <p className="mt-1 text-sm text-slate-400">Save each section below; progress updates automatically.</p>
+          <p className="mt-1 text-sm text-slate-400">Save each section below; progress updates automatically.</p>
 
-        <div className="mt-6 grid gap-6 xl:grid-cols-3">
+        <div className="mt-6 grid gap-6 xl:grid-cols-2">
+          <form
+            onSubmit={onSaveBrandLogo}
+            className="grid content-start gap-3 rounded-xl border border-white/10 bg-slate-950/80 p-4"
+          >
+            <h3 className="text-sm font-semibold text-white">Brand logo (Step 1)</h3>
+            <label className="grid gap-1 text-xs text-slate-400">
+              Restaurant logo
+              <input
+                type="file"
+                accept="image/*"
+                onChange={(e) => setBrandLogoFile(e.target.files?.[0] ?? null)}
+                className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2 text-sm text-white outline-none ring-violet-400 focus:ring"
+              />
+            </label>
+            <div className="rounded-lg border border-white/10 bg-slate-900 p-2">
+              {brandLogoPreviewUrl || brandLogoUrl ? (
+                <img
+                  src={brandLogoPreviewUrl || brandLogoUrl}
+                  alt="Brand logo preview"
+                  className="h-14 w-14 rounded object-cover"
+                />
+              ) : (
+                <div className="h-14 w-14 rounded bg-slate-800" />
+              )}
+            </div>
+            {brandLogoMsg ? (
+              <p className={`text-xs ${brandLogoMsg === "Brand logo saved." ? "text-emerald-300" : "text-rose-300"}`}>
+                {brandLogoMsg}
+              </p>
+            ) : null}
+            <button
+              type="submit"
+              className="w-fit rounded-lg border border-violet-300/40 bg-violet-500/20 px-4 py-2 text-sm font-semibold text-violet-100 hover:bg-violet-500/30"
+            >
+              Save logo
+            </button>
+          </form>
+
           <form onSubmit={onSaveSchedule} className="grid content-start gap-4 rounded-xl border border-white/10 bg-slate-950/80 p-4">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold text-white">Restaurant hours & delivery</h3>
@@ -518,6 +647,18 @@ export function RestaurantOnboardingPage() {
             </div>
 
             <label className="grid gap-1 text-xs text-slate-400">
+              Restaurant location / address
+              <input
+                type="text"
+                value={scheduleForm.restaurantAddress}
+                disabled={!isScheduleEditing}
+                onChange={(e) => setScheduleForm((s) => ({ ...s, restaurantAddress: e.target.value }))}
+                placeholder="e.g. Gulberg 3, Lahore"
+                className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2 text-sm text-white outline-none ring-violet-400 focus:ring disabled:opacity-60"
+              />
+            </label>
+
+            <label className="grid gap-1 text-xs text-slate-400">
               Average delivery time (minutes)
               <input
                 type="number"
@@ -529,6 +670,22 @@ export function RestaurantOnboardingPage() {
                 }
                 className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2 text-sm text-white outline-none ring-violet-400 focus:ring disabled:opacity-60"
               />
+            </label>
+
+            <label className="grid gap-1 text-xs text-slate-400">
+              Delivery price (PKR)
+              <input
+                type="number"
+                min={0}
+                step={1}
+                value={scheduleForm.deliveryPrice}
+                disabled={!isScheduleEditing}
+                onChange={(e) =>
+                  setScheduleForm((s) => ({ ...s, deliveryPrice: Number(e.target.value) || 0 }))
+                }
+                className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2 text-sm text-white outline-none ring-violet-400 focus:ring disabled:opacity-60"
+              />
+              <span className="text-[11px] text-slate-500">Charged once per order at checkout (0 = free delivery).</span>
             </label>
 
             {scheduleMsg ? (
@@ -590,8 +747,28 @@ export function RestaurantOnboardingPage() {
                 placeholder="Short description"
               />
             </label>
+            <label className="flex items-center justify-between rounded-lg border border-white/10 bg-slate-900 px-3 py-2 text-xs text-slate-300">
+              <span>Available on menu</span>
+              <button
+                type="button"
+                onClick={() => setMenuForm((s) => ({ ...s, isAvailable: !s.isAvailable }))}
+                className={`rounded-full px-2 py-1 text-[11px] font-semibold ${
+                  menuForm.isAvailable
+                    ? "bg-emerald-500/20 text-emerald-200"
+                    : "bg-amber-500/20 text-amber-200"
+                }`}
+              >
+                {menuForm.isAvailable ? "Available" : "Unavailable"}
+              </button>
+            </label>
             {menuMsg ? (
-              <p className={`text-xs ${menuMsg.endsWith("added.") ? "text-emerald-300" : "text-rose-300"}`}>
+              <p
+                className={`text-xs ${
+                  menuMsg.endsWith("added.") || menuMsg.endsWith("updated.") || menuMsg.includes("marked")
+                    ? "text-emerald-300"
+                    : "text-rose-300"
+                }`}
+              >
                 {menuMsg}
               </p>
             ) : null}
@@ -626,8 +803,37 @@ export function RestaurantOnboardingPage() {
                         <p className="truncate text-xs font-semibold text-slate-100">{item.name}</p>
                         <p className="text-xs text-slate-300">PKR {item.price}</p>
                         <p className="truncate text-xs text-slate-500">{item.description || "No description"}</p>
+                        <p className={`text-[11px] ${item.isAvailable ? "text-emerald-300" : "text-amber-300"}`}>
+                          {item.isAvailable ? "Available" : "Unavailable"}
+                        </p>
                       </div>
-                      <div className="ml-auto flex items-center gap-1 opacity-0 transition group-hover:opacity-100">
+                      <div className="ml-auto flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const result = await updateRestaurantMenuItemForOwner({
+                              id: item.id,
+                              name: item.name,
+                              price: item.price,
+                              description: item.description,
+                              isAvailable: !item.isAvailable,
+                            });
+                            if (result.error) {
+                              setMenuMsg(result.error);
+                              return;
+                            }
+                            setMenuMsg(`Menu item "${item.name}" marked ${!item.isAvailable ? "available" : "unavailable"}.`);
+                            loadMenuItems();
+                            loadProgress();
+                          }}
+                          className={`rounded-full px-2 py-1 text-[11px] font-semibold ${
+                            item.isAvailable
+                              ? "text-amber-200 hover:bg-amber-500/20"
+                              : "text-emerald-200 hover:bg-emerald-500/20"
+                          }`}
+                        >
+                          {item.isAvailable ? "Set unavailable" : "Set available"}
+                        </button>
                         <button
                           type="button"
                           onClick={() => onEditMenuItem(item)}
@@ -738,9 +944,29 @@ export function RestaurantOnboardingPage() {
                   placeholder="What’s included"
                 />
               </label>
+              <label className="flex items-center justify-between rounded-lg border border-white/10 bg-slate-900 px-3 py-2 text-xs text-slate-300">
+                <span>Deal availability</span>
+                <button
+                  type="button"
+                  onClick={() => setDealForm((s) => ({ ...s, isActive: !s.isActive }))}
+                  className={`rounded-full px-2 py-1 text-[11px] font-semibold ${
+                    dealForm.isActive
+                      ? "bg-emerald-500/20 text-emerald-200"
+                      : "bg-amber-500/20 text-amber-200"
+                  }`}
+                >
+                  {dealForm.isActive ? "Available" : "Unavailable"}
+                </button>
+              </label>
             </div>
             {dealMsg ? (
-              <p className={`text-xs ${dealMsg.endsWith("added.") ? "text-emerald-300" : "text-rose-300"}`}>
+              <p
+                className={`text-xs ${
+                  dealMsg.endsWith("added.") || dealMsg.endsWith("updated.") || dealMsg.includes("marked")
+                    ? "text-emerald-300"
+                    : "text-rose-300"
+                }`}
+              >
                 {dealMsg}
               </p>
             ) : null}
@@ -768,8 +994,38 @@ export function RestaurantOnboardingPage() {
                         <p className="text-xs text-slate-300">PKR {deal.dealPrice}</p>
                         <p className="truncate text-xs text-slate-500">{deal.description || "No description"}</p>
                         <p className="truncate text-[11px] text-violet-300">{deal.dishNames.join(", ") || "No dishes"}</p>
+                        <p className={`text-[11px] ${deal.isActive ? "text-emerald-300" : "text-amber-300"}`}>
+                          {deal.isActive ? "Available" : "Unavailable"}
+                        </p>
                       </div>
-                      <div className="ml-auto flex items-center gap-1 opacity-0 transition group-hover:opacity-100">
+                      <div className="ml-auto flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const result = await updateRestaurantDealForOwner({
+                              id: deal.id,
+                              title: deal.title,
+                              dealPrice: deal.dealPrice,
+                              description: deal.description,
+                              menuItemIds: deal.dishIds,
+                              isActive: !deal.isActive,
+                            });
+                            if (result.error) {
+                              setDealMsg(result.error);
+                              return;
+                            }
+                            setDealMsg(`Deal "${deal.title}" marked ${!deal.isActive ? "available" : "unavailable"}.`);
+                            loadDeals();
+                            loadProgress();
+                          }}
+                          className={`rounded-full px-2 py-1 text-[11px] font-semibold ${
+                            deal.isActive
+                              ? "text-amber-200 hover:bg-amber-500/20"
+                              : "text-emerald-200 hover:bg-emerald-500/20"
+                          }`}
+                        >
+                          {deal.isActive ? "Set unavailable" : "Set available"}
+                        </button>
                         <button
                           type="button"
                           onClick={() => onEditDeal(deal)}

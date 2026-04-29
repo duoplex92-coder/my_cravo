@@ -16,7 +16,15 @@ export function LoginPage() {
       navigate(nextRoute, { replace: true });
       return;
     }
-    navigate("/auth/login", { replace: true });
+    if (role === "client") {
+      navigate("/client/dashboard", { replace: true });
+      return;
+    }
+    if (role === "admin") {
+      navigate("/admin", { replace: true });
+      return;
+    }
+    navigate("/", { replace: true });
   };
 
   const onSubmit = async (event: FormEvent) => {
@@ -38,7 +46,7 @@ export function LoginPage() {
     <main className="mx-auto max-w-md px-4 py-10 md:px-8">
       <ShellCard>
         <h1 className="text-2xl font-semibold">Sign in</h1>
-        <p className="mt-2 text-sm text-slate-300">Login to your restaurant account.</p>
+        <p className="mt-2 text-sm text-slate-300">Login to your customer or restaurant account.</p>
         <form onSubmit={onSubmit} className="mt-6 grid gap-4">
           <label className="grid gap-2 text-sm">
             <span className="text-slate-300">Email</span>

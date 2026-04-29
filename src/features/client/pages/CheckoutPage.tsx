@@ -1,23 +1,66 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ShellCard } from "@/components/ui/ShellCard";
 import { useAppSession } from "@/context/AppSessionContext";
-import { placeClientOrder } from "@/lib/api";
-
-const cartItems = [
-  { name: "Truffle Chicken Biryani", quantity: 1, unitPrice: 1450 },
-  { name: "Smoked Beef Burger", quantity: 1, unitPrice: 1250 },
-];
+import { getPublicRestaurantProfileByTenantSlug, placeClientOrder } from "@/lib/api";
 
 export function CheckoutPage() {
   const navigate = useNavigate();
   const { tenantSlug } = useAppSession();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [deliveryFee, setDeliveryFee] = useState(() => {
+    const cached = Number(localStorage.getItem("cravo_restaurant_delivery_price") ?? 250);
+    return Number.isFinite(cached) ? cached : 250;
+  });
+  const [profile, setProfile] = useState(() => {
+    const raw = localStorage.getItem("cravo_client_profile");
+    if (!raw) {
+      return { fullName: "", phone: "", email: "", address: "" };
+    }
+    try {
+      const parsed = JSON.parse(raw) as {
+        fullName?: string;
+        phone?: string;
+        email?: string;
+        address?: string;
+      };
+      return {
+        fullName: parsed.fullName ?? "",
+        phone: parsed.phone ?? "",
+        email: parsed.email ?? "",
+        address: parsed.address ?? "",
+      };
+    } catch {
+      return { fullName: "", phone: "", email: "", address: "" };
+    }
+  });
+  const cartRaw = localStorage.getItem("cravo_client_cart");
+  let cartItems: Array<{ id: string; name: string; quantity: number; unitPrice: number }> = [];
+  if (cartRaw) {
+    try {
+      const parsed = JSON.parse(cartRaw) as Array<{ id: string; name: string; quantity: number; unitPrice: number }>;
+      if (Array.isArray(parsed)) {
+        cartItems = parsed;
+      }
+    } catch {
+      cartItems = [];
+    }
+  }
 
   const subtotal = cartItems.reduce((acc, item) => acc + item.quantity * item.unitPrice, 0);
-  const delivery = 250;
-  const total = subtotal + delivery;
+  const total = subtotal + deliveryFee;
+
+  useEffect(() => {
+    if (!tenantSlug) return;
+    void getPublicRestaurantProfileByTenantSlug(tenantSlug).then((result) => {
+      if (!result.error && result.data) {
+        const fee = Number(result.data.deliveryPrice ?? 250);
+        setDeliveryFee(fee);
+        localStorage.setItem("cravo_restaurant_delivery_price", String(fee));
+      }
+    });
+  }, [tenantSlug]);
 
   const confirmOrder = async () => {
     setError(null);
@@ -25,18 +68,16 @@ export function CheckoutPage() {
       setError("Tenant subdomain not detected. Open this from restaurant subdomain.");
       return;
     }
-
-    const profileRaw = localStorage.getItem("cravo_client_profile");
-    if (!profileRaw) {
-      setError("Please complete your client profile first.");
+    if (cartItems.length === 0) {
+      setError("Cart is empty. Please add items first.");
       return;
     }
-    const profile = JSON.parse(profileRaw) as {
-      fullName: string;
-      phone: string;
-      email: string;
-      address: string;
-    };
+
+    if (!profile.fullName.trim() || !profile.phone.trim() || !profile.email.trim() || !profile.address.trim()) {
+      setError("Please fill customer name, phone, email and address.");
+      return;
+    }
+    localStorage.setItem("cravo_client_profile", JSON.stringify(profile));
 
     setLoading(true);
     const result = await placeClientOrder({
@@ -50,9 +91,29 @@ export function CheckoutPage() {
       setError(result.error);
       return;
     }
+    localStorage.removeItem("cravo_client_cart");
+    window.dispatchEvent(new Event("cravo-cart-updated"));
+    const historyRaw = localStorage.getItem("cravo_client_orders");
+    let history: string[] = [];
+    if (historyRaw) {
+      try {
+        const parsed = JSON.parse(historyRaw) as unknown;
+        history = Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+      } catch {
+        history = [];
+      }
+    }
+    const nextHistory = [result.orderNumber, ...history.filter((item) => item !== result.orderNumber)].slice(0, 20);
+    localStorage.setItem("cravo_client_orders", JSON.stringify(nextHistory));
 
     navigate("/client/order-status", {
-      state: { orderNumber: result.orderNumber, etaMinutes: 35 },
+      state: {
+        orderNumber: result.orderNumber,
+        etaMinutes: result.deliveryEtaMinutes ?? 35,
+        customerEmail: profile.email,
+        emailSent: result.emailSent,
+        emailError: result.emailError ?? null,
+      },
     });
   };
 
@@ -60,15 +121,47 @@ export function CheckoutPage() {
     <main className="mx-auto grid max-w-5xl gap-6 px-4 py-8 md:grid-cols-[2fr_1fr] md:px-8">
       <ShellCard>
         <h1 className="text-2xl font-semibold">Review Order & Payment</h1>
+        <div className="mt-5 grid gap-3 rounded-xl border border-white/10 bg-slate-950/60 p-3">
+          <p className="text-sm font-semibold text-slate-100">Customer details</p>
+          <input
+            value={profile.fullName}
+            onChange={(e) => setProfile((prev) => ({ ...prev, fullName: e.target.value }))}
+            placeholder="Customer name"
+            className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2 text-sm text-white outline-none ring-violet-400 focus:ring"
+          />
+          <input
+            value={profile.phone}
+            onChange={(e) => setProfile((prev) => ({ ...prev, phone: e.target.value }))}
+            placeholder="Phone"
+            className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2 text-sm text-white outline-none ring-violet-400 focus:ring"
+          />
+          <input
+            type="email"
+            value={profile.email}
+            onChange={(e) => setProfile((prev) => ({ ...prev, email: e.target.value }))}
+            placeholder="Email"
+            className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2 text-sm text-white outline-none ring-violet-400 focus:ring"
+          />
+          <input
+            value={profile.address}
+            onChange={(e) => setProfile((prev) => ({ ...prev, address: e.target.value }))}
+            placeholder="Address"
+            className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2 text-sm text-white outline-none ring-violet-400 focus:ring"
+          />
+        </div>
         <div className="mt-5 space-y-4">
-          <div className="flex justify-between border-b border-white/10 pb-3 text-sm">
-            <span>Truffle Chicken Biryani x1</span>
-            <span>PKR 1,450</span>
-          </div>
-          <div className="flex justify-between border-b border-white/10 pb-3 text-sm">
-            <span>Smoked Beef Burger x1</span>
-            <span>PKR 1,250</span>
-          </div>
+          {cartItems.length === 0 ? (
+            <p className="text-sm text-slate-400">No item in cart.</p>
+          ) : (
+            cartItems.map((item) => (
+              <div key={item.id} className="flex justify-between border-b border-white/10 pb-3 text-sm">
+                <span>
+                  {item.name} x{item.quantity}
+                </span>
+                <span>PKR {(item.unitPrice * item.quantity).toFixed(0)}</span>
+              </div>
+            ))
+          )}
           <div className="rounded-xl border border-emerald-300/20 bg-emerald-500/10 p-3 text-sm text-emerald-100">
             Delivery ETA: 30-40 minutes
           </div>
@@ -83,7 +176,7 @@ export function CheckoutPage() {
           </div>
           <div className="flex justify-between">
             <span>Delivery</span>
-            <span>PKR {delivery}</span>
+            <span>PKR {deliveryFee.toFixed(0)}</span>
           </div>
           <div className="flex justify-between text-white">
             <span>Total</span>
@@ -97,7 +190,7 @@ export function CheckoutPage() {
           onClick={() => void confirmOrder()}
           className="mt-5 block w-full rounded-xl bg-teal-500 px-4 py-3 text-center font-semibold text-slate-900 disabled:opacity-60"
         >
-          {loading ? "Placing order..." : "Confirm order & pay"}
+          {loading ? "Placing order..." : "Place order & get receipt"}
         </button>
       </ShellCard>
     </main>
