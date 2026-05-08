@@ -52,6 +52,8 @@ export function RestaurantOrdersPage() {
   const [sortBy, setSortBy] = useState<"newest" | "oldest" | "amount_high" | "amount_low">("newest");
   const [statusFilter, setStatusFilter] = useState<"all" | "active" | "completed">("all");
   const [activeOrderTab, setActiveOrderTab] = useState<"all" | "live" | "delivery">("all");
+  const [salesRange, setSalesRange] = useState<"daily" | "weekly" | "monthly">("daily");
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const loadOrders = () => {
     void getRestaurantOrdersForOwner().then((result) => {
@@ -100,8 +102,38 @@ export function RestaurantOrdersPage() {
     });
   }, []);
 
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   const totalOrders = orders.length;
-  const totalSales = orders.reduce((sum, order) => sum + order.totalAmount, 0);
+  const { salesWindowStartMs, salesWindowEndMs } = (() => {
+    const now = new Date(nowMs);
+    if (salesRange === "daily") {
+      const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+      const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
+      return { salesWindowStartMs: start, salesWindowEndMs: end };
+    }
+    if (salesRange === "weekly") {
+      const day = now.getDay();
+      const diffToMonday = day === 0 ? 6 : day - 1;
+      const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - diffToMonday).getTime();
+      const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() - diffToMonday + 7).getTime();
+      return { salesWindowStartMs: start, salesWindowEndMs: end };
+    }
+    const start = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+    const end = new Date(now.getFullYear(), now.getMonth() + 1, 1).getTime();
+    return { salesWindowStartMs: start, salesWindowEndMs: end };
+  })();
+  const totalSales = orders
+    .filter((order) => {
+      const orderMs = new Date(order.createdAt).getTime();
+      return Number.isFinite(orderMs) && orderMs >= salesWindowStartMs && orderMs < salesWindowEndMs;
+    })
+    .reduce((sum, order) => sum + order.totalAmount, 0);
 
   const onEditOrder = (order: {
     id: string;
@@ -190,6 +222,11 @@ export function RestaurantOrdersPage() {
     paymentStatus: string;
     createdAt: string;
     totalAmount: number;
+    customerName?: string;
+    customerPhone?: string;
+    customerEmail?: string;
+    customerAddress?: string;
+    isDeliveryOrder?: boolean;
     items: Array<{ itemName: string; quantity: number; unitPrice: number }>;
   }) => {
     const estimatedHeight = Math.max(160, 90 + order.items.length * 8);
@@ -224,6 +261,22 @@ export function RestaurantOrdersPage() {
     y += 4;
     doc.text(`Status: ${order.status} | Payment: ${order.paymentStatus}`, 14, y);
     y += 5;
+    if (order.isDeliveryOrder) {
+      doc.setFontSize(9);
+      doc.text("Delivery Info", 14, y);
+      y += 4;
+      doc.setFontSize(8);
+      doc.text(`Customer: ${order.customerName?.trim() || "-"}`, 14, y);
+      y += 4;
+      doc.text(`Phone: ${order.customerPhone?.trim() || "-"}`, 14, y);
+      y += 4;
+      if ((order.customerEmail ?? "").trim()) {
+        doc.text(`Email: ${order.customerEmail?.trim()}`, 14, y);
+        y += 4;
+      }
+      doc.text(`Address: ${order.customerAddress?.trim() || "-"}`, 14, y);
+      y += 5;
+    }
 
     doc.setFontSize(9);
     doc.text("Items", 14, y);
@@ -308,9 +361,42 @@ export function RestaurantOrdersPage() {
   const liveOrders = activeOrders.filter((order) => !order.isDeliveryOrder);
   const deliveryOrders = activeOrders.filter((order) => Boolean(order.isDeliveryOrder));
   const completedOrders = sortedOrders.filter((order) => order.status === "delivered");
+  const formatOrderDate = (value: string) =>
+    new Date(value).toLocaleString([], {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  const getOrderTimerLabel = (createdAt: string) => {
+    const createdAtMs = new Date(createdAt).getTime();
+    if (!Number.isFinite(createdAtMs)) {
+      return "Delay";
+    }
+    const remainingMs = createdAtMs + 25 * 60 * 1000 - nowMs;
+    if (remainingMs <= 0) {
+      return "Delay";
+    }
+    const remainingSeconds = Math.floor(remainingMs / 1000);
+    const mins = Math.floor(remainingSeconds / 60);
+    const secs = remainingSeconds % 60;
+    return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  };
+  const getOrderTimerStyleClass = (createdAt: string) => {
+    const createdAtMs = new Date(createdAt).getTime();
+    if (!Number.isFinite(createdAtMs)) {
+      return "bg-rose-100 text-rose-700";
+    }
+    const remainingMs = createdAtMs + 25 * 60 * 1000 - nowMs;
+    if (remainingMs <= 0 || remainingMs <= 10 * 60 * 1000) {
+      return "bg-rose-100 text-rose-700";
+    }
+    return "bg-emerald-100 text-emerald-700";
+  };
 
   return (
-    <main className="mx-auto max-w-6xl space-y-6 px-4 py-8 md:px-8">
+    <main className="mx-auto max-w-7xl space-y-6 px-4 py-8 md:px-8">
       <Card className="p-4 md:p-5">
         <div className="flex items-center gap-3">
           {restaurantLogoUrl ? (
@@ -324,46 +410,64 @@ export function RestaurantOrdersPage() {
           )}
           <div>
             <h1 className="text-2xl font-semibold">{restaurantProfile.name}</h1>
-            <p className="text-xs text-slate-400">Restaurant Orders</p>
+            <p className="text-xs text-slate-700">Restaurant Orders</p>
           </div>
         </div>
-        <p className="mt-2 text-sm text-slate-300">
+        <p className="mt-2 text-sm text-slate-700">
           All generated orders with order number and full menu/deal item details.
         </p>
         {createdOrderNumber ? (
-          <p className="mt-3 text-sm text-emerald-300">New order created: #{createdOrderNumber}</p>
+          <div className="mt-3 inline-flex items-center gap-2 rounded-lg border border-emerald-300 bg-emerald-100 px-3 py-2 text-sm font-medium text-emerald-800">
+            <span
+              className="h-2.5 w-2.5 rounded-full bg-emerald-600 animate-pulse"
+              style={{ animationDuration: "2s" }}
+              aria-hidden
+            />
+            <span>New order created: #{createdOrderNumber}</span>
+          </div>
         ) : null}
-        {error ? <p className="mt-3 text-sm text-rose-300">{error}</p> : null}
+        {error ? <p className="mt-3 text-sm text-rose-700">{error}</p> : null}
         {actionMsg ? (
           <p className={`mt-3 text-sm ${actionMsg.includes("Invalid") || actionMsg.includes("Unable") ? "text-rose-300" : "text-emerald-300"}`}>
             {actionMsg}
           </p>
         ) : null}
         <div className="mt-4 grid gap-3 md:grid-cols-2">
-          <div className="rounded-xl border border-white/10 bg-slate-950 p-4">
-            <p className="text-xs text-slate-400">Total Orders</p>
-            <p className="mt-1 text-xl font-semibold text-white">{totalOrders}</p>
+          <div className="rounded-xl border border-neutral-200 bg-neutral-100 p-4">
+            <p className="text-xs">Total Orders</p>
+            <p className="mt-1 text-xl font-semibold">{totalOrders}</p>
           </div>
-          <div className="rounded-xl border border-white/10 bg-slate-950 p-4">
-            <p className="text-xs text-slate-400">Total Sales</p>
-            <p className="mt-1 text-xl font-semibold text-emerald-200">PKR {totalSales.toFixed(2)}</p>
+          <div className="rounded-xl border border-neutral-200 bg-neutral-100 p-4">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs">Total Sales</p>
+              <select
+                value={salesRange}
+                onChange={(e) => setSalesRange(e.target.value as "daily" | "weekly" | "monthly")}
+                className="rounded-md border border-neutral-200 bg-white px-2 py-1 text-[11px] font-medium text-black outline-none ring-orange-500 focus:ring"
+              >
+                <option value="daily">Daily</option>
+                <option value="weekly">Weekly</option>
+                <option value="monthly">Monthly</option>
+              </select>
+            </div>
+            <p className="mt-1 text-xl font-semibold text-emerald-700">PKR {totalSales.toFixed(2)}</p>
           </div>
         </div>
       </Card>
 
       <Card className="p-4 md:p-5">
-        <h2 className="text-sm font-semibold text-white">Search & Filters</h2>
+        <h2 className="text-sm font-semibold">Search & Filters</h2>
         <div className="mt-3 grid gap-3 md:grid-cols-3">
           <Input
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search by order #, status, payment, item..."
-            className="rounded-lg border border-white/10 bg-slate-950 px-3 py-2 text-sm text-white outline-none ring-violet-400 focus:ring"
+            className="rounded-lg border border-neutral-200 bg-neutral-100 px-3 py-2 text-sm text-black outline-none ring-orange-500 focus:ring"
           />
           <select
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as "newest" | "oldest" | "amount_high" | "amount_low")}
-            className="rounded-lg border border-white/10 bg-slate-950 px-3 py-2 text-sm text-white outline-none ring-violet-400 focus:ring"
+            className="rounded-lg border border-neutral-200 bg-neutral-100 px-3 py-2 text-sm text-black outline-none ring-orange-500 focus:ring"
           >
             <option value="newest">Sort: Newest first</option>
             <option value="oldest">Sort: Oldest first</option>
@@ -373,7 +477,7 @@ export function RestaurantOrdersPage() {
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value as "all" | "active" | "completed")}
-            className="rounded-lg border border-white/10 bg-slate-950 px-3 py-2 text-sm text-white outline-none ring-violet-400 focus:ring"
+            className="rounded-lg border border-neutral-200 bg-neutral-100 px-3 py-2 text-sm text-black outline-none ring-orange-500 focus:ring"
           >
             <option value="all">Filter: All orders</option>
             <option value="active">Filter: Active only</option>
@@ -383,7 +487,8 @@ export function RestaurantOrdersPage() {
       </Card>
 
       <section className="space-y-3">
-        <h2 className="text-sm font-semibold text-slate-200">Active Orders</h2>
+        <div className="flex items-center justify-between">
+        <h2 className="text-sm font-semibold">Active Orders</h2>
         <div className="flex flex-wrap gap-2">
           <Button
             type="button"
@@ -392,8 +497,8 @@ export function RestaurantOrdersPage() {
             size="sm"
             className={`rounded-full px-3 py-1 text-xs ${
               activeOrderTab === "all"
-                ? "border-violet-300/40 bg-violet-500/20 text-violet-100"
-                : "border-white/20 text-slate-300"
+                ? "border-orange-500 bg-orange-100 text-orange-500"
+                : "border-neutral-200 text-slate-700"
             }`}
           >
             All
@@ -405,8 +510,8 @@ export function RestaurantOrdersPage() {
             size="sm"
             className={`rounded-full px-3 py-1 text-xs ${
               activeOrderTab === "live"
-                ? "border-violet-300/40 bg-violet-500/20 text-violet-100"
-                : "border-white/20 text-slate-300"
+                ? "border-orange-500 bg-orange-100 text-orange-500"
+                : "border-neutral-200 text-slate-700"
             }`}
           >
             Live order
@@ -418,61 +523,71 @@ export function RestaurantOrdersPage() {
             size="sm"
             className={`rounded-full px-3 py-1 text-xs ${
               activeOrderTab === "delivery"
-                ? "border-violet-300/40 bg-violet-500/20 text-violet-100"
-                : "border-white/20 text-slate-300"
+                ? "border-orange-500 bg-orange-100 text-orange-500"
+                : "border-neutral-200 text-slate-700"
             }`}
           >
             Delivery order
           </Button>
         </div>
+        </div>
 
         {activeOrderTab === "all" && activeOrders.length === 0 ? (
           <Card className="p-4">
-            <p className="text-sm text-slate-400">No active orders.</p>
+            <p className="text-sm">No active orders.</p>
           </Card>
         ) : null}
 
         {(activeOrderTab === "all" || activeOrderTab === "live") ? (
-        <div className="space-y-2">
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-violet-200">1. Live order</h3>
+        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+          <h3 className="col-span-full text-xs font-semibold uppercase tracking-wide text-emerald-700">1. Live order</h3>
           {liveOrders.length === 0 ? (
             <Card className="p-4">
-              <p className="text-sm text-slate-400">No live orders.</p>
+              <p className="text-sm text-slate-700">No live orders.</p>
             </Card>
           ) : (
             liveOrders.map((order) => (
-              <Card key={order.id} className="p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-sm font-semibold text-white">Order #{order.orderNumber}</p>
-                  <p className="text-xs text-slate-400">
-                    {new Date(order.createdAt).toLocaleString()} • {order.status} • {order.paymentStatus}
-                  </p>
+              <Card key={order.id} className="border border-neutral-200 bg-white p-4 shadow-sm">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="text-base font-semibold text-black">Order #{order.orderNumber}</p>
+                    <p className="text-xs text-slate-500">{formatOrderDate(order.createdAt)}</p>
+                  </div>
+                  <div
+                    className={`flex min-w-[64px] items-center justify-center rounded-full px-2 py-1 text-xs font-semibold ${getOrderTimerStyleClass(order.createdAt)}`}
+                    title="25 minute order timer"
+                  >
+                    {getOrderTimerLabel(order.createdAt)}
+                  </div>
                 </div>
-                <div className="mt-3 rounded-xl border border-white/10 bg-slate-950 p-3">
+                <div className="mt-3 rounded-xl border border-neutral-200 bg-white p-3">
                   <div className="mb-2 flex items-center gap-2">
-                    <Button type="button" variant="outline" size="xs" onClick={() => void onEditOrder(order)} className="text-[11px] text-slate-200">
+                    <Button type="button" variant="outline" size="xs" onClick={() => void onEditOrder(order)} className="text-[11px] text-slate-700">
                       {editingOrderId === order.id ? "Cancel edit" : "Edit"}
                     </Button>
-                    <Button type="button" variant="outline" size="xs" onClick={() => void onDeleteOrder(order)} className="border-rose-300/40 text-[11px] text-rose-200 hover:bg-rose-500/20">Delete</Button>
-                    <Button type="button" variant="outline" size="xs" onClick={() => void onCompleteOrder(order)} className="border-emerald-300/40 text-[11px] text-emerald-200 hover:bg-emerald-500/20">Complete</Button>
-                    <Button type="button" variant="outline" size="xs" onClick={() => onPrintOrder(order)} className="border-sky-300/40 text-[11px] text-sky-200 hover:bg-sky-500/20">Print</Button>
+                    <Button type="button" variant="outline" size="xs" onClick={() => onPrintOrder(order)} className="border-sky-300/40 text-[11px] text-sky-500 hover:bg-sky-500/20">Print</Button>
+                    <span className="ml-auto" />
+                    <Button type="button" variant="outline" size="xs" onClick={() => void onDeleteOrder(order)} className="border-rose-300/40 text-[11px] text-rose-500 hover:bg-rose-500/20">Delete</Button>
+                    <Button type="button" variant="outline" size="xs" onClick={() => void onCompleteOrder(order)} className="border-emerald-300/40 text-[11px] text-emerald-500 hover:bg-emerald-500/20">Complete</Button>
                   </div>
-                  <p className="mb-2 text-xs font-semibold text-slate-200">Items</p>
+                  <p className="mb-2 text-xs font-semibold">Items</p>
                   <div className="space-y-1">
                     {(editingOrderId === order.id ? editingItems : order.items).map((item, index) => (
-                      <div key={`${order.id}-${index}`} className="flex items-center justify-between text-xs text-slate-300">
+                      <div key={`${order.id}-${index}`} className="flex items-center justify-between text-xs">
                         {editingOrderId === order.id ? (
                           <div className="grid w-full gap-2 md:grid-cols-[1fr_100px_120px_auto]">
-                            <Input value={item.itemName} onChange={(e) => setEditingItems((current) => current.map((row, rowIndex) => (rowIndex === index ? { ...row, itemName: e.target.value } : row)))} className="h-8 rounded border border-white/10 bg-slate-900 px-2 py-1 text-xs text-white" />
+                            <Input value={item.itemName} onChange={(e) => setEditingItems((current) => current.map((row, rowIndex) => (rowIndex === index ? { ...row, itemName: e.target.value } : row)))} className="h-8 rounded border border-white/10 bg-slate-900 px-2 py-1 text-xs" />
                             <Input type="number" min={1} value={item.quantity} onChange={(e) => setEditingItems((current) => current.map((row, rowIndex) => (rowIndex === index ? { ...row, quantity: Number(e.target.value) || 1 } : row)))} className="h-8 rounded border border-white/10 bg-slate-900 px-2 py-1 text-xs text-white" />
                             <Input type="number" min={0} step="0.01" value={item.unitPrice} onChange={(e) => setEditingItems((current) => current.map((row, rowIndex) => (rowIndex === index ? { ...row, unitPrice: Number(e.target.value) || 0 } : row)))} className="h-8 rounded border border-white/10 bg-slate-900 px-2 py-1 text-xs text-white" />
                             <Button type="button" variant="outline" size="xs" onClick={() => setEditingItems((current) => current.filter((_, rowIndex) => rowIndex !== index))} className="h-8 border-rose-300/40 text-[11px] text-rose-200 hover:bg-rose-500/20">Remove</Button>
                           </div>
                         ) : (
-                          <>
-                            <span className="truncate pr-2">{item.itemName} x{item.quantity}</span>
-                            <span>PKR {(item.unitPrice * item.quantity).toFixed(2)}</span>
-                          </>
+                          <div className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
+                            <span className="truncate pr-2" title={`${item.itemName} x${item.quantity}`}>
+                              {item.itemName} x{item.quantity}
+                            </span>
+                            <span className="whitespace-nowrap text-right">PKR {(item.unitPrice * item.quantity).toFixed(2)}</span>
+                          </div>
                         )}
                       </div>
                     ))}
@@ -501,7 +616,7 @@ export function RestaurantOrdersPage() {
                       <div className="border-t border-white/10 pt-2 text-right text-sm font-semibold text-amber-200">Editing total: PKR {editingItems.reduce((sum, item) => sum + Math.max(0, Number(item.unitPrice) || 0) * Math.max(1, Math.round(Number(item.quantity) || 1)), 0).toFixed(2)}</div>
                     </div>
                   ) : null}
-                  <div className="mt-3 border-t border-white/10 pt-2 text-right text-sm font-semibold text-emerald-200">Total: PKR {order.totalAmount.toFixed(2)}</div>
+                  <div className="mt-3 border-t border-black/10 pt-2 text-right text-sm font-semibold text-emerald-700">Total: PKR {order.totalAmount.toFixed(2)}</div>
                 </div>
               </Card>
             ))
@@ -510,38 +625,45 @@ export function RestaurantOrdersPage() {
         ) : null}
 
         {(activeOrderTab === "all" || activeOrderTab === "delivery") ? (
-        <div className="space-y-2">
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-amber-200">2. Delivery order</h3>
+        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+          <h3 className="col-span-full text-xs font-semibold uppercase tracking-wide text-amber-500">2. Delivery order</h3>
           {deliveryOrders.length === 0 ? (
             <Card className="p-4">
-              <p className="text-sm text-slate-400">No delivery orders.</p>
+              <p className="text-sm text-slate-700">No delivery orders.</p>
             </Card>
           ) : (
             deliveryOrders.map((order) => (
-              <Card key={order.id} className="p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-sm font-semibold text-white">Order #{order.orderNumber}</p>
-                  <p className="text-xs text-slate-400">
-                    {new Date(order.createdAt).toLocaleString()} • {order.status} • {order.paymentStatus}
-                  </p>
-                </div>
-                <div className="mt-3 rounded-xl border border-amber-300/20 bg-amber-500/5 p-3 text-xs text-slate-200">
-                  <p><span className="text-slate-400">Customer:</span> {order.customerName || "-"}</p>
-                  <p><span className="text-slate-400">Phone:</span> {order.customerPhone || "-"}</p>
-                  <p><span className="text-slate-400">Email:</span> {order.customerEmail || "-"}</p>
-                  <p><span className="text-slate-400">Address:</span> {order.customerAddress || "-"}</p>
-                </div>
-                <div className="mt-3 rounded-xl border border-white/10 bg-slate-950 p-3">
-                  <div className="mb-2 flex items-center gap-2">
-                    <Button type="button" variant="outline" size="xs" onClick={() => void onEditOrder(order)} className="text-[11px] text-slate-200">{editingOrderId === order.id ? "Cancel edit" : "Edit"}</Button>
-                    <Button type="button" variant="outline" size="xs" onClick={() => void onDeleteOrder(order)} className="border-rose-300/40 text-[11px] text-rose-200 hover:bg-rose-500/20">Delete</Button>
-                    <Button type="button" variant="outline" size="xs" onClick={() => void onCompleteOrder(order)} className="border-emerald-300/40 text-[11px] text-emerald-200 hover:bg-emerald-500/20">Complete</Button>
-                    <Button type="button" variant="outline" size="xs" onClick={() => onPrintOrder(order)} className="border-sky-300/40 text-[11px] text-sky-200 hover:bg-sky-500/20">Print</Button>
+              <Card key={order.id} className="border border-neutral-200 bg-white p-4 shadow-sm">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="text-base font-semibold text-black">Order #{order.orderNumber}</p>
+                    <p className="text-xs text-slate-500">{formatOrderDate(order.createdAt)}</p>
                   </div>
-                  <p className="mb-2 text-xs font-semibold text-slate-200">Items</p>
+                  <div
+                    className={`flex min-w-[64px] items-center justify-center rounded-full px-2 py-1 text-xs font-semibold ${getOrderTimerStyleClass(order.createdAt)}`}
+                    title="25 minute order timer"
+                  >
+                    {getOrderTimerLabel(order.createdAt)}
+                  </div>
+                </div>
+                <div className="mt-3 space-y-1.5 rounded-xl border border-orange-300 bg-orange-100 p-3 text-xs text-slate-700">
+                  <p><span className="text-slate-600">Customer:</span> {order.customerName || "-"}</p>
+                  <p><span className="text-slate-600">Phone:</span> {order.customerPhone || "-"}</p>
+                  <p><span className="text-slate-600">Email:</span> {order.customerEmail || "-"}</p>
+                  <p><span className="text-slate-600">Address:</span> {order.customerAddress || "-"}</p>
+                </div>
+                <div className="mt-3 rounded-xl border border-neutral-200 bg-white p-3">
+                  <div className="mb-2 flex items-center gap-2">
+                    <Button type="button" variant="outline" size="xs" onClick={() => void onEditOrder(order)} className="text-[11px] text-slate-700">{editingOrderId === order.id ? "Cancel edit" : "Edit"}</Button>
+                    <Button type="button" variant="outline" size="xs" onClick={() => onPrintOrder(order)} className="border-sky-300/40 text-[11px] text-sky-500 hover:bg-sky-500/20">Print</Button>
+                    <span className="ml-auto" />
+                    <Button type="button" variant="outline" size="xs" onClick={() => void onDeleteOrder(order)} className="border-rose-300/40 text-[11px] text-rose-500 hover:bg-rose-500/20">Delete</Button>
+                    <Button type="button" variant="outline" size="xs" onClick={() => void onCompleteOrder(order)} className="border-emerald-300/40 text-[11px] text-emerald-500 hover:bg-emerald-500/20">Complete</Button>
+                  </div>
+                  <p className="mb-2 text-xs font-semibold">Items</p>
                   <div className="space-y-1">
                     {(editingOrderId === order.id ? editingItems : order.items).map((item, index) => (
-                      <div key={`${order.id}-${index}`} className="flex items-center justify-between text-xs text-slate-300">
+                      <div key={`${order.id}-${index}`} className="flex items-center justify-between text-xs">
                         {editingOrderId === order.id ? (
                           <div className="grid w-full gap-2 md:grid-cols-[1fr_100px_120px_auto]">
                             <Input value={item.itemName} onChange={(e) => setEditingItems((current) => current.map((row, rowIndex) => (rowIndex === index ? { ...row, itemName: e.target.value } : row)))} className="h-8 rounded border border-white/10 bg-slate-900 px-2 py-1 text-xs text-white" />
@@ -550,10 +672,12 @@ export function RestaurantOrdersPage() {
                             <Button type="button" variant="outline" size="xs" onClick={() => setEditingItems((current) => current.filter((_, rowIndex) => rowIndex !== index))} className="h-8 border-rose-300/40 text-[11px] text-rose-200 hover:bg-rose-500/20">Remove</Button>
                           </div>
                         ) : (
-                          <>
-                            <span className="truncate pr-2">{item.itemName} x{item.quantity}</span>
-                            <span>PKR {(item.unitPrice * item.quantity).toFixed(2)}</span>
-                          </>
+                          <div className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
+                            <span className="truncate pr-2" title={`${item.itemName} x${item.quantity}`}>
+                              {item.itemName} x{item.quantity}
+                            </span>
+                            <span className="whitespace-nowrap text-right">PKR {(item.unitPrice * item.quantity).toFixed(2)}</span>
+                          </div>
                         )}
                       </div>
                     ))}
@@ -582,7 +706,7 @@ export function RestaurantOrdersPage() {
                       <div className="border-t border-white/10 pt-2 text-right text-sm font-semibold text-amber-200">Editing total: PKR {editingItems.reduce((sum, item) => sum + Math.max(0, Number(item.unitPrice) || 0) * Math.max(1, Math.round(Number(item.quantity) || 1)), 0).toFixed(2)}</div>
                     </div>
                   ) : null}
-                  <div className="mt-3 border-t border-white/10 pt-2 text-right text-sm font-semibold text-emerald-200">Total: PKR {order.totalAmount.toFixed(2)}</div>
+                  <div className="mt-3 border-t border-black/10 pt-2 text-right text-sm font-semibold text-emerald-700">Total: PKR {order.totalAmount.toFixed(2)}</div>
                 </div>
               </Card>
             ))
@@ -606,7 +730,7 @@ export function RestaurantOrdersPage() {
                   {new Date(order.createdAt).toLocaleString()} • {order.status} • {order.paymentStatus}
                 </p>
               </div>
-              <div className="mt-3 rounded-xl border border-white/10 bg-slate-950 p-3">
+              <div className="mt-3 rounded-xl border-neutral-100 bg-neutral-200 p-3">
                 <div className="mb-2 flex items-center gap-2">
                   <Button
                     type="button"
@@ -618,18 +742,18 @@ export function RestaurantOrdersPage() {
                     Print
                   </Button>
                 </div>
-                <p className="mb-2 text-xs font-semibold text-slate-200">Items</p>
+                <p className="mb-2 text-xs font-semibold">Items</p>
                 <div className="space-y-1">
                   {order.items.map((item, index) => (
-                    <div key={`${order.id}-${index}`} className="flex items-center justify-between text-xs text-slate-300">
-                      <span className="truncate pr-2">
+                    <div key={`${order.id}-${index}`} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 text-xs">
+                      <span className="truncate pr-2" title={`${item.itemName} x${item.quantity}`}>
                         {item.itemName} x{item.quantity}
                       </span>
-                      <span>PKR {(item.unitPrice * item.quantity).toFixed(2)}</span>
+                      <span className="whitespace-nowrap text-right">PKR {(item.unitPrice * item.quantity).toFixed(2)}</span>
                     </div>
                   ))}
                 </div>
-                <div className="mt-3 border-t border-white/10 pt-2 text-right text-sm font-semibold text-emerald-200">
+                <div className="mt-3 border-t border-neutral-200 pt-2 text-right text-sm font-semibold text-emerald-700">
                   Total: PKR {order.totalAmount.toFixed(2)}
                 </div>
               </div>

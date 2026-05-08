@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { restaurant } from "@/data/mock";
 import { Pill, ShellCard } from "@/components/ui/ShellCard";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useAppSession } from "@/context/AppSessionContext";
 import {
   getPublicDealsByTenantSlug,
@@ -13,7 +14,15 @@ export function MenuPage() {
   const { tenantSlug } = useAppSession();
   const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
   const [dealItems, setDealItems] = useState<
-    Array<{ id: string; title: string; description: string; badge: string; dealPrice: number; dishNames: string[] }>
+    Array<{
+      id: string;
+      title: string;
+      description: string;
+      badge: string;
+      dealPrice: number;
+      dishNames: string[];
+      lines: Array<{ menuItemId: string; itemName: string; quantity: number; options: Array<{ label: string }> }>;
+    }>
   >([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -28,6 +37,16 @@ export function MenuPage() {
     address: "",
     brandLogoUrl: "",
   });
+  const [optionModalOpen, setOptionModalOpen] = useState(false);
+  const [optionModalTitle, setOptionModalTitle] = useState("");
+  const [optionModalEntries, setOptionModalEntries] = useState<
+    Array<{ key: string; label: string; options: Array<{ label: string }> }>
+  >([]);
+  const [optionChoices, setOptionChoices] = useState<Record<string, string>>({});
+  const [optionModalError, setOptionModalError] = useState<string | null>(null);
+  const [pendingCartItem, setPendingCartItem] = useState<{ idBase: string; nameBase: string; unitPrice: number } | null>(
+    null,
+  );
 
   useEffect(() => {
     const cartRaw = localStorage.getItem("cravo_client_cart");
@@ -93,6 +112,100 @@ export function MenuPage() {
     });
   };
 
+  const openOptionModal = (input: {
+    title: string;
+    entries: Array<{ key: string; label: string; options: Array<{ label: string }> }>;
+    pendingCartItem: { idBase: string; nameBase: string; unitPrice: number };
+  }) => {
+    const defaults = Object.fromEntries(
+      input.entries.map((entry) => [entry.key, entry.options[0]?.label ?? ""]),
+    ) as Record<string, string>;
+    setOptionModalTitle(input.title);
+    setOptionModalEntries(input.entries);
+    setOptionChoices(defaults);
+    setOptionModalError(null);
+    setPendingCartItem(input.pendingCartItem);
+    setOptionModalOpen(true);
+  };
+
+  const closeOptionModal = () => {
+    setOptionModalOpen(false);
+    setOptionModalEntries([]);
+    setOptionChoices({});
+    setOptionModalError(null);
+    setPendingCartItem(null);
+  };
+
+  const confirmOptionModal = () => {
+    if (!pendingCartItem) {
+      return;
+    }
+    for (const entry of optionModalEntries) {
+      if (!optionChoices[entry.key]) {
+        setOptionModalError("Please choose all required options.");
+        return;
+      }
+    }
+    const selections = optionModalEntries.map((entry) => `${entry.label}: ${optionChoices[entry.key]}`);
+    const suffix = selections.length > 0 ? ` (${selections.join(" | ")})` : "";
+    const safeIdSuffix = selections.join("|").toLowerCase().replace(/[^a-z0-9|]/g, "");
+    addToCart({
+      id: safeIdSuffix ? `${pendingCartItem.idBase}-${safeIdSuffix}` : pendingCartItem.idBase,
+      name: `${pendingCartItem.nameBase}${suffix}`,
+      unitPrice: pendingCartItem.unitPrice,
+    });
+    closeOptionModal();
+  };
+
+  const startAddMeal = (item: MenuItem) => {
+    const options = item.options ?? [];
+    if (options.length === 0) {
+      addToCart({ id: `meal-${item.id}`, name: item.name, unitPrice: item.price });
+      return;
+    }
+    openOptionModal({
+      title: item.name,
+      entries: [{ key: `meal-${item.id}-1`, label: item.name, options }],
+      pendingCartItem: { idBase: `meal-${item.id}`, nameBase: item.name, unitPrice: item.price },
+    });
+  };
+
+  const startAddDeal = (deal: {
+    id: string;
+    title: string;
+    dealPrice: number;
+    lines: Array<{ itemName: string; quantity: number; options: Array<{ label: string }> }>;
+  }) => {
+    const entries = deal.lines.flatMap((line, lineIndex) => {
+      const qty = Math.max(1, Number(line.quantity) || 1);
+      if (line.options.length === 0) {
+        return [];
+      }
+      return Array.from({ length: qty }, (_, i) => ({
+        key: `deal-${deal.id}-${lineIndex}-${i + 1}`,
+        label: `${line.itemName} #${i + 1}`,
+        options: line.options,
+      }));
+    });
+    if (entries.length === 0) {
+      addToCart({
+        id: `deal-${deal.id}`,
+        name: `Deal: ${deal.title}`,
+        unitPrice: Number(deal.dealPrice ?? 0),
+      });
+      return;
+    }
+    openOptionModal({
+      title: `Deal: ${deal.title}`,
+      entries,
+      pendingCartItem: {
+        idBase: `deal-${deal.id}`,
+        nameBase: `Deal: ${deal.title}`,
+        unitPrice: Number(deal.dealPrice ?? 0),
+      },
+    });
+  };
+
   const getItemQty = (id: string) => cart.find((item) => item.id === id)?.quantity ?? 0;
 
   return (
@@ -143,10 +256,14 @@ export function MenuPage() {
                 <span className="font-semibold">PKR {item.price}</span>
                 <button
                   type="button"
-                  onClick={() => addToCart({ id: `meal-${item.id}`, name: item.name, unitPrice: item.price })}
+                  onClick={() => startAddMeal(item)}
                   className="rounded-full border border-violet-300/40 px-3 py-1 text-sm text-violet-100"
                 >
-                  {getItemQty(`meal-${item.id}`) > 0 ? `Added (${getItemQty(`meal-${item.id}`)})` : "Add"}
+                  {cart.some((row) => row.id.startsWith(`meal-${item.id}`))
+                    ? `Added (${cart
+                        .filter((row) => row.id.startsWith(`meal-${item.id}`))
+                        .reduce((sum, row) => sum + row.quantity, 0)})`
+                    : "Add"}
                 </button>
               </div>
             </div>
@@ -176,12 +293,14 @@ export function MenuPage() {
               <span className="font-semibold text-emerald-200">PKR {deal.dealPrice}</span>
               <button
                 type="button"
-                onClick={() =>
-                  addToCart({ id: `deal-${deal.id}`, name: `Deal: ${deal.title}`, unitPrice: Number(deal.dealPrice ?? 0) })
-                }
+                onClick={() => startAddDeal(deal)}
                 className="rounded-full border border-violet-300/40 px-3 py-1 text-sm text-violet-100"
               >
-                {getItemQty(`deal-${deal.id}`) > 0 ? `Added (${getItemQty(`deal-${deal.id}`)})` : "Add"}
+                {cart.some((item) => item.id.startsWith(`deal-${deal.id}`))
+                  ? `Added (${cart
+                      .filter((item) => item.id.startsWith(`deal-${deal.id}`))
+                      .reduce((sum, item) => sum + item.quantity, 0)})`
+                  : "Add"}
               </button>
             </div>
           </ShellCard>
@@ -190,6 +309,57 @@ export function MenuPage() {
       {!loadError && !loading && dealItems.length === 0 ? (
         <p className="text-sm text-slate-400">No active deals for this restaurant yet.</p>
       ) : null}
+
+      <Dialog open={optionModalOpen} onOpenChange={(open) => (!open ? closeOptionModal() : null)}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{optionModalTitle || "Choose options"}</DialogTitle>
+            <DialogDescription>Select required options before adding to cart.</DialogDescription>
+          </DialogHeader>
+          <div className="max-h-[60vh] space-y-3 overflow-y-auto pr-1">
+            {optionModalEntries.map((entry) => (
+              <div key={entry.key} className="rounded-lg border border-white/10 bg-slate-900/70 p-3">
+                <p className="text-sm font-semibold">{entry.label}</p>
+                <div className="mt-2 space-y-1">
+                  {entry.options.map((option) => (
+                    <label key={`${entry.key}-${option.label}`} className="flex items-center gap-2 text-sm">
+                      <input
+                        type="radio"
+                        name={entry.key}
+                        checked={optionChoices[entry.key] === option.label}
+                        onChange={() =>
+                          setOptionChoices((prev) => ({
+                            ...prev,
+                            [entry.key]: option.label,
+                          }))
+                        }
+                      />
+                      <span>{option.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+          {optionModalError ? <p className="text-sm text-rose-300">{optionModalError}</p> : null}
+          <DialogFooter>
+            <button
+              type="button"
+              onClick={closeOptionModal}
+              className="rounded-md border border-white/20 px-3 py-2 text-sm"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={confirmOptionModal}
+              className="rounded-md bg-violet-500 px-3 py-2 text-sm font-semibold text-white"
+            >
+              Add to cart
+            </button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </main>
   );
 }

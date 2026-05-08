@@ -7,6 +7,7 @@ export interface MenuItem {
   price: number;
   image: string;
   category: string;
+  options?: Array<{ label: string }>;
 }
 
 export interface Deal {

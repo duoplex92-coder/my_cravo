@@ -1,11 +1,13 @@
 import { useState, type FormEvent } from "react";
-import { Link, useNavigate } from "react-router-dom";
-import { ShellCard } from "@/components/ui/ShellCard";
+import { useNavigate } from "react-router-dom";
+import { SignupForm } from "@/components/signup-form";
+import { useAppSession } from "@/context/AppSessionContext";
 import { signupWithRole } from "@/lib/auth";
 import type { UserRole } from "@/types/domain";
 
 export function SignupPage() {
   const navigate = useNavigate();
+  const { refreshRole } = useAppSession();
   const [form, setForm] = useState({
     fullName: "",
     restaurantName: "",
@@ -47,88 +49,39 @@ export function SignupPage() {
       return;
     }
 
+    await refreshRole();
     navigate("/restaurant/onboarding", { replace: true });
   };
 
   return (
-    <main className="mx-auto max-w-xl px-4 py-10 md:px-8">
-      <ShellCard>
-        <h1 className="text-2xl font-semibold">Create account</h1>
-        <p className="mt-2 text-sm text-slate-300">Create your restaurant account to start setup.</p>
-        <p className="mt-1 text-xs text-slate-400">
-          After submit, wait for success/error message below the form button.
-        </p>
-        <form onSubmit={onSubmit} className="mt-6 grid gap-4">
-          <label className="grid gap-2 text-sm">
-            <span className="text-slate-300">Full name</span>
-            <input
-              required
-              value={form.fullName}
-              onChange={(e) => setForm((prev) => ({ ...prev, fullName: e.target.value }))}
-              className="rounded-xl border border-white/10 bg-slate-950 px-3 py-2 outline-none ring-violet-400 focus:ring"
-              placeholder="Enter full name"
-            />
-          </label>
-          <label className="grid gap-2 text-sm">
-            <span className="text-slate-300">Phone</span>
-            <input
-              required
-              value={form.phone}
-              onChange={(e) => setForm((prev) => ({ ...prev, phone: e.target.value }))}
-              className="rounded-xl border border-white/10 bg-slate-950 px-3 py-2 outline-none ring-violet-400 focus:ring"
-              placeholder="+92..."
-            />
-          </label>
-          <label className="grid gap-2 text-sm">
-            <span className="text-slate-300">Restaurant name</span>
-            <input
-              required
-              value={form.restaurantName}
-              onChange={(e) => setForm((prev) => ({ ...prev, restaurantName: e.target.value }))}
-              className="rounded-xl border border-white/10 bg-slate-950 px-3 py-2 outline-none ring-violet-400 focus:ring"
-              placeholder="Enter restaurant name"
-            />
-          </label>
-          <label className="grid gap-2 text-sm">
-            <span className="text-slate-300">Email</span>
-            <input
-              type="email"
-              required
-              value={form.email}
-              onChange={(e) => setForm((prev) => ({ ...prev, email: e.target.value }))}
-              className="rounded-xl border border-white/10 bg-slate-950 px-3 py-2 outline-none ring-violet-400 focus:ring"
-              placeholder="you@example.com"
-            />
-          </label>
-          <label className="grid gap-2 text-sm">
-            <span className="text-slate-300">Password</span>
-            <input
-              type="password"
-              required
-              minLength={6}
-              value={form.password}
-              onChange={(e) => setForm((prev) => ({ ...prev, password: e.target.value }))}
-              className="rounded-xl border border-white/10 bg-slate-950 px-3 py-2 outline-none ring-violet-400 focus:ring"
-              placeholder="Minimum 6 characters"
-            />
-          </label>
-          {error ? <p className="text-sm text-rose-300">{error}</p> : null}
-          {message ? <p className="text-sm text-emerald-300">{message}</p> : null}
-          <button
-            disabled={loading}
-            type="submit"
-            className="rounded-xl bg-violet-500 px-4 py-3 font-semibold text-white disabled:opacity-60"
-          >
-            {loading ? "Creating account..." : "Create account"}
-          </button>
-        </form>
-        <p className="mt-4 text-sm text-slate-300">
-          Already have an account?{" "}
-          <Link className="text-violet-200 underline" to="/auth/login">
-            Sign in
-          </Link>
-        </p>
-      </ShellCard>
+    <main className="grid min-h-[calc(100vh-64px)] lg:grid-cols-2">
+      <div className="flex flex-col justify-center px-6 py-10 md:px-10">
+        <div className="mx-auto w-full max-w-sm">
+          <div className="mb-8 text-sm font-semibold">Cravo Prime</div>
+          <SignupForm
+            values={{
+              fullName: form.fullName,
+              phone: form.phone,
+              restaurantName: form.restaurantName,
+              email: form.email,
+              password: form.password,
+            }}
+            loading={loading}
+            error={error}
+            message={message}
+            onSubmit={onSubmit}
+            onFieldChange={(field, value) => setForm((prev) => ({ ...prev, [field]: value }))}
+          />
+        </div>
+      </div>
+      <div className="relative hidden bg-muted lg:block">
+        <img
+          src="https://images.unsplash.com/photo-1555396273-367ea4eb4db5?auto=format&fit=crop&w=1200&q=80"
+          alt="Restaurant interior"
+          className="h-full w-full object-cover"
+        />
+        <div className="absolute inset-0 bg-black/30" />
+      </div>
     </main>
   );
 }

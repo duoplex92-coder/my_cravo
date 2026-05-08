@@ -20,6 +20,8 @@ export type RestaurantSchedule = {
 };
 
 const SCHEDULE_PREFIX = "json:";
+const MENU_META_PREFIX = "menu_json:";
+const DEAL_META_PREFIX = "deal_json:";
 
 function createUuid() {
   const maybeRandomUuid = globalThis.crypto?.randomUUID;
@@ -89,6 +91,120 @@ function serializeRestaurantSchedule(schedule: RestaurantSchedule) {
     deliveryPrice: schedule.deliveryPrice,
   });
   return `${SCHEDULE_PREFIX}${payload}`;
+}
+
+type MenuItemOption = { label: string };
+
+function parseMenuItemDetails(description: string | null) {
+  const raw = (description ?? "").trim();
+  if (!raw.startsWith(MENU_META_PREFIX)) {
+    return { description: description ?? "", options: [] as MenuItemOption[] };
+  }
+  try {
+    const parsed = JSON.parse(raw.slice(MENU_META_PREFIX.length)) as {
+      description?: string;
+      options?: Array<{ label?: string }>;
+    };
+    const options = (parsed.options ?? [])
+      .map((row) => ({ label: String(row?.label ?? "").trim() }))
+      .filter((row) => row.label.length > 0);
+    return {
+      description: parsed.description ?? "",
+      options,
+    };
+  } catch {
+    return { description: description ?? "", options: [] as MenuItemOption[] };
+  }
+}
+
+function serializeMenuItemDetails(input: { description: string; options: MenuItemOption[] }) {
+  const cleanDescription = input.description.trim();
+  const cleanOptions = input.options
+    .map((row) => ({ label: String(row.label ?? "").trim() }))
+    .filter((row) => row.label.length > 0);
+
+  if (cleanOptions.length === 0) {
+    return cleanDescription || null;
+  }
+  return `${MENU_META_PREFIX}${JSON.stringify({
+    description: cleanDescription,
+    options: cleanOptions,
+  })}`;
+}
+
+function parseDealDetails(description: string | null) {
+  const raw = (description ?? "").trim();
+  if (!raw.startsWith(DEAL_META_PREFIX)) {
+    return {
+      description: description ?? "",
+      lineQuantities: {} as Record<string, number>,
+      lineOptionRules: {} as Record<string, { mode: "all" | "selected"; optionLabels: string[] }>,
+    };
+  }
+  try {
+    const parsed = JSON.parse(raw.slice(DEAL_META_PREFIX.length)) as {
+      description?: string;
+      lineQuantities?: Record<string, number>;
+      lineOptionRules?: Record<string, { mode?: string; optionLabels?: string[] }>;
+    };
+    const lineQuantities: Record<string, number> = {};
+    const lineOptionRules: Record<string, { mode: "all" | "selected"; optionLabels: string[] }> = {};
+    for (const [menuItemId, qty] of Object.entries(parsed.lineQuantities ?? {})) {
+      const n = Number(qty);
+      if (Number.isFinite(n) && n > 0) {
+        lineQuantities[menuItemId] = Math.max(1, Math.round(n));
+      }
+    }
+    for (const [menuItemId, rule] of Object.entries(parsed.lineOptionRules ?? {})) {
+      const mode = rule?.mode === "selected" ? "selected" : "all";
+      const optionLabels = ((rule?.optionLabels ?? []) as string[])
+        .map((row) => String(row ?? "").trim())
+        .filter((row) => row.length > 0);
+      lineOptionRules[menuItemId] = { mode, optionLabels };
+    }
+    return {
+      description: parsed.description ?? "",
+      lineQuantities,
+      lineOptionRules,
+    };
+  } catch {
+    return {
+      description: description ?? "",
+      lineQuantities: {} as Record<string, number>,
+      lineOptionRules: {} as Record<string, { mode: "all" | "selected"; optionLabels: string[] }>,
+    };
+  }
+}
+
+function serializeDealDetails(input: {
+  description: string;
+  lineQuantities: Record<string, number>;
+  lineOptionRules: Record<string, { mode: "all" | "selected"; optionLabels: string[] }>;
+}) {
+  const cleanDescription = input.description.trim();
+  const cleanQuantities: Record<string, number> = {};
+  const cleanOptionRules: Record<string, { mode: "all" | "selected"; optionLabels: string[] }> = {};
+  for (const [menuItemId, qty] of Object.entries(input.lineQuantities)) {
+    const n = Number(qty);
+    if (Number.isFinite(n) && n > 0) {
+      cleanQuantities[menuItemId] = Math.max(1, Math.round(n));
+    }
+  }
+  for (const [menuItemId, rule] of Object.entries(input.lineOptionRules)) {
+    const mode = rule.mode === "selected" ? "selected" : "all";
+    const optionLabels = (rule.optionLabels ?? [])
+      .map((label) => String(label ?? "").trim())
+      .filter((label) => label.length > 0);
+    cleanOptionRules[menuItemId] = { mode, optionLabels };
+  }
+  if (Object.keys(cleanQuantities).length === 0 && Object.keys(cleanOptionRules).length === 0) {
+    return cleanDescription || null;
+  }
+  return `${DEAL_META_PREFIX}${JSON.stringify({
+    description: cleanDescription,
+    lineQuantities: cleanQuantities,
+    lineOptionRules: cleanOptionRules,
+  })}`;
 }
 
 async function resolveRestaurantOwnerTenantId(): Promise<{ tenantId: string } | { error: string }> {
@@ -201,6 +317,8 @@ export async function insertRestaurantMenuItem(input: {
   price: number;
   description: string;
   isAvailable: boolean;
+  categoryId: string | null;
+  options: Array<{ label: string }>;
 }) {
   const res = await resolveRestaurantOwnerTenantId();
   if ("error" in res) {
@@ -209,10 +327,11 @@ export async function insertRestaurantMenuItem(input: {
 
   const payload = {
     tenant_id: res.tenantId,
+    category_id: input.categoryId,
     image_url: input.imageUrl || null,
     name: input.name,
     price: input.price,
-    description: input.description || null,
+    description: serializeMenuItemDetails({ description: input.description, options: input.options }),
     is_available: input.isAvailable,
   };
 
@@ -222,6 +341,81 @@ export async function insertRestaurantMenuItem(input: {
     return { error: error.message };
   }
   return { error: null as null };
+}
+
+export async function getRestaurantMenuCategoriesForOwner() {
+  const res = await resolveRestaurantOwnerTenantId();
+  if ("error" in res) {
+    return { error: res.error, data: [] as Array<{ id: string; name: string }> };
+  }
+
+  const { data, error } = await supabase
+    .from("menu_categories")
+    .select("id,name")
+    .eq("tenant_id", res.tenantId)
+    .order("name", { ascending: true });
+
+  if (error || !data) {
+    return { error: error?.message ?? "Unable to load categories.", data: [] as Array<{ id: string; name: string }> };
+  }
+
+  return {
+    error: null as null,
+    data: data.map((row: any) => ({
+      id: row.id as string,
+      name: row.name as string,
+    })),
+  };
+}
+
+export async function createRestaurantMenuCategoryForOwner(name: string) {
+  const res = await resolveRestaurantOwnerTenantId();
+  if ("error" in res) {
+    return { error: res.error, data: null as null | { id: string; name: string } };
+  }
+
+  const cleanName = name.trim();
+  if (!cleanName) {
+    return { error: "Category name is required.", data: null as null | { id: string; name: string } };
+  }
+
+  const existing = await supabase
+    .from("menu_categories")
+    .select("id,name")
+    .eq("tenant_id", res.tenantId)
+    .ilike("name", cleanName)
+    .maybeSingle();
+
+  if (existing.error) {
+    return { error: existing.error.message, data: null as null | { id: string; name: string } };
+  }
+  if (existing.data?.id) {
+    return {
+      error: null as null,
+      data: { id: existing.data.id as string, name: (existing.data.name as string) ?? cleanName },
+    };
+  }
+
+  const insert = await supabase
+    .from("menu_categories")
+    .insert({
+      tenant_id: res.tenantId,
+      name: cleanName,
+    })
+    .select("id,name")
+    .single();
+
+  if (insert.error || !insert.data) {
+    return { error: insert.error?.message ?? "Unable to create category.", data: null as null | { id: string; name: string } };
+  }
+
+  return {
+    error: null as null,
+    data: {
+      id: insert.data.id as string,
+      name: insert.data.name as string,
+    },
+  };
 }
 
 export async function getRestaurantMenuItemsForOwner(options?: { includeUnavailable?: boolean }) {
@@ -236,13 +430,16 @@ export async function getRestaurantMenuItemsForOwner(options?: { includeUnavaila
         price: number;
         description: string;
         isAvailable: boolean;
+        categoryId: string | null;
+        categoryName: string;
+        options: Array<{ label: string }>;
       }>,
     };
   }
 
   let query = supabase
     .from("menu_items")
-    .select("id,image_url,name,price,description,is_available")
+    .select("id,image_url,name,price,description,is_available,category_id,menu_categories(name)")
     .eq("tenant_id", res.tenantId);
   if (!options?.includeUnavailable) {
     query = query.eq("is_available", true);
@@ -260,20 +457,29 @@ export async function getRestaurantMenuItemsForOwner(options?: { includeUnavaila
         price: number;
         description: string;
         isAvailable: boolean;
+        categoryId: string | null;
+        categoryName: string;
+        options: Array<{ label: string }>;
       }>,
     };
   }
 
   return {
     error: null,
-    data: data.map((item: any) => ({
-      id: item.id as string,
-      imageUrl: (item.image_url as string | null) ?? "",
-      name: item.name as string,
-      price: Number(item.price),
-      description: (item.description as string | null) ?? "",
-      isAvailable: Boolean(item.is_available),
-    })),
+    data: data.map((item: any) => {
+      const parsed = parseMenuItemDetails((item.description as string | null) ?? "");
+      return {
+        id: item.id as string,
+        imageUrl: (item.image_url as string | null) ?? "",
+        name: item.name as string,
+        price: Number(item.price),
+        description: parsed.description,
+        isAvailable: Boolean(item.is_available),
+        categoryId: (item.category_id as string | null) ?? null,
+        categoryName: (item.menu_categories?.name as string | null) ?? "Uncategorized",
+        options: parsed.options,
+      };
+    }),
   };
 }
 
@@ -283,6 +489,8 @@ export async function updateRestaurantMenuItemForOwner(input: {
   price: number;
   description: string;
   isAvailable: boolean;
+  categoryId: string | null;
+  options: Array<{ label: string }>;
 }) {
   const res = await resolveRestaurantOwnerTenantId();
   if ("error" in res) {
@@ -294,8 +502,9 @@ export async function updateRestaurantMenuItemForOwner(input: {
     .update({
       name: input.name,
       price: input.price,
-      description: input.description || null,
+      description: serializeMenuItemDetails({ description: input.description, options: input.options }),
       is_available: input.isAvailable,
+      category_id: input.categoryId,
     })
     .eq("id", input.id)
     .eq("tenant_id", res.tenantId);
@@ -398,7 +607,7 @@ export async function uploadRestaurantBrandLogo(file: File) {
 
 export async function insertRestaurantDeal(input: {
   title: string;
-  menuItemIds: string[];
+  menuLines: Array<{ menuItemId: string; quantity: number; optionMode: "all" | "selected"; selectedOptionLabels: string[] }>;
   dealPrice: number;
   description: string;
   isActive: boolean;
@@ -413,10 +622,24 @@ export async function insertRestaurantDeal(input: {
     .insert({
       tenant_id: res.tenantId,
       // Keep legacy column populated for backward compatibility.
-      menu_item_id: input.menuItemIds[0] ?? null,
+      menu_item_id: input.menuLines[0]?.menuItemId ?? null,
       title: input.title,
       deal_price: input.dealPrice,
-      description: input.description || null,
+      description: serializeDealDetails({
+        description: input.description,
+        lineQuantities: Object.fromEntries(
+          input.menuLines.map((line) => [line.menuItemId, Math.max(1, Math.round(line.quantity))]),
+        ),
+        lineOptionRules: Object.fromEntries(
+          input.menuLines.map((line) => [
+            line.menuItemId,
+            {
+              mode: line.optionMode,
+              optionLabels: line.selectedOptionLabels,
+            },
+          ]),
+        ),
+      }),
       discount_label: null,
       is_active: input.isActive,
     })
@@ -428,9 +651,9 @@ export async function insertRestaurantDeal(input: {
   }
 
   const dealItemsInsert = await supabase.from("deal_items").insert(
-    input.menuItemIds.map((menuItemId) => ({
+    input.menuLines.map((line) => ({
       deal_id: dealInsert.data.id,
-      menu_item_id: menuItemId,
+      menu_item_id: line.menuItemId,
     })),
   );
 
@@ -452,6 +675,13 @@ export async function getRestaurantDealsForOwner() {
         description: string;
         dishIds: string[];
         dishNames: string[];
+        menuLines: Array<{
+          menuItemId: string;
+          itemName: string;
+          quantity: number;
+          optionMode: "all" | "selected";
+          selectedOptionLabels: string[];
+        }>;
         isActive: boolean;
       }>,
     };
@@ -488,13 +718,22 @@ export async function getRestaurantDealsForOwner() {
     error: null,
     data: dealsQuery.data.map((deal: any) => {
       const linked = grouped.get(deal.id) ?? { dishIds: [], dishNames: [] };
+      const parsedDeal = parseDealDetails((deal.description as string | null) ?? "");
+      const menuLines = linked.dishIds.map((dishId, index) => ({
+        menuItemId: dishId,
+        itemName: linked.dishNames[index] ?? "Dish",
+        quantity: parsedDeal.lineQuantities[dishId] ?? 1,
+        optionMode: parsedDeal.lineOptionRules[dishId]?.mode ?? "all",
+        selectedOptionLabels: parsedDeal.lineOptionRules[dishId]?.optionLabels ?? [],
+      }));
       return {
         id: deal.id as string,
         title: deal.title as string,
         dealPrice: Number(deal.deal_price ?? 0),
-        description: (deal.description as string | null) ?? "",
+        description: parsedDeal.description,
         dishIds: linked.dishIds,
         dishNames: linked.dishNames,
+        menuLines,
         isActive: Boolean(deal.is_active),
       };
     }),
@@ -730,9 +969,12 @@ export async function getRestaurantOrdersForOwner() {
       customerPhone: (order.customers?.phone as string | null) ?? "",
       customerEmail: (order.customers?.email as string | null) ?? "",
       customerAddress: (order.customers?.address as string | null) ?? "",
-      isDeliveryOrder:
-        Boolean(order.customers?.auth_user_id) &&
-        ((order.customers?.full_name as string | null) ?? "").toLowerCase() !== "walk-in customer",
+      isDeliveryOrder: (() => {
+        const customerName = ((order.customers?.full_name as string | null) ?? "").trim().toLowerCase();
+        const customerAddress = ((order.customers?.address as string | null) ?? "").trim().toLowerCase();
+        const isWalkIn = customerName === "walk-in customer" || customerAddress === "counter order";
+        return !isWalkIn;
+      })(),
       items: grouped.get(order.id as string) ?? [],
     })),
   };
@@ -863,7 +1105,7 @@ export async function updateRestaurantDealForOwner(input: {
   title: string;
   dealPrice: number;
   description: string;
-  menuItemIds: string[];
+  menuLines: Array<{ menuItemId: string; quantity: number; optionMode: "all" | "selected"; selectedOptionLabels: string[] }>;
   isActive: boolean;
 }) {
   const res = await resolveRestaurantOwnerTenantId();
@@ -876,8 +1118,22 @@ export async function updateRestaurantDealForOwner(input: {
     .update({
       title: input.title,
       deal_price: input.dealPrice,
-      description: input.description || null,
-      menu_item_id: input.menuItemIds[0] ?? null,
+      description: serializeDealDetails({
+        description: input.description,
+        lineQuantities: Object.fromEntries(
+          input.menuLines.map((line) => [line.menuItemId, Math.max(1, Math.round(line.quantity))]),
+        ),
+        lineOptionRules: Object.fromEntries(
+          input.menuLines.map((line) => [
+            line.menuItemId,
+            {
+              mode: line.optionMode,
+              optionLabels: line.selectedOptionLabels,
+            },
+          ]),
+        ),
+      }),
+      menu_item_id: input.menuLines[0]?.menuItemId ?? null,
       is_active: input.isActive,
     })
     .eq("id", input.id)
@@ -893,9 +1149,9 @@ export async function updateRestaurantDealForOwner(input: {
   }
 
   const insertLinks = await supabase.from("deal_items").insert(
-    input.menuItemIds.map((menuItemId) => ({
+    input.menuLines.map((line) => ({
       deal_id: input.id,
-      menu_item_id: menuItemId,
+      menu_item_id: line.menuItemId,
     })),
   );
   if (insertLinks.error) {
@@ -984,9 +1240,15 @@ export async function getPublicMenuByTenantSlug(slug: string): Promise<MenuItem[
   }
 
   return menuQuery.data.map((item: any) => ({
+    ...(() => {
+      const parsed = parseMenuItemDetails(item.description as string | null);
+      return {
+        description: parsed.description,
+        options: parsed.options,
+      };
+    })(),
     id: item.id,
     name: item.name,
-    description: item.description ?? "",
     price: Number(item.price),
     image: item.image_url ?? "",
     category: item.menu_categories?.name ?? "Menu",
@@ -1055,7 +1317,7 @@ export async function getPublicDealsByTenantSlug(slug: string) {
 
   const dealsQuery = await supabase
     .from("deals")
-    .select("id,title,description,deal_price,discount_label,deal_items(menu_items(name))")
+    .select("id,title,description,deal_price,discount_label,deal_items(menu_item_id,menu_items(name,description))")
     .eq("tenant_id", tenantRes.tenantId)
     .eq("is_active", true)
     .order("created_at", { ascending: false });
@@ -1064,16 +1326,33 @@ export async function getPublicDealsByTenantSlug(slug: string) {
     return [];
   }
 
-  return dealsQuery.data.map((deal: any) => ({
-    id: deal.id as string,
-    title: (deal.title as string) ?? "Deal",
-    description: (deal.description as string | null) ?? "",
-    dealPrice: Number(deal.deal_price ?? 0),
-    badge: (deal.discount_label as string | null) ?? "Active deal",
-    dishNames: ((deal.deal_items as Array<{ menu_items: { name: string } | null }> | null) ?? [])
-      .map((row) => row.menu_items?.name ?? "")
-      .filter((name) => name.length > 0),
-  }));
+  return dealsQuery.data.map((deal: any) => {
+    const parsedDeal = parseDealDetails((deal.description as string | null) ?? "");
+    const lines = ((deal.deal_items as Array<any> | null) ?? []).map((row) => {
+      const parsedMenu = parseMenuItemDetails((row.menu_items?.description as string | null) ?? "");
+      const menuItemId = (row.menu_item_id as string | null) ?? "";
+      const optionRule = parsedDeal.lineOptionRules[menuItemId] ?? { mode: "all" as const, optionLabels: [] as string[] };
+      const allowedOptions =
+        optionRule.mode === "selected"
+          ? parsedMenu.options.filter((option) => optionRule.optionLabels.includes(option.label))
+          : parsedMenu.options;
+      return {
+        menuItemId,
+        itemName: (row.menu_items?.name as string | null) ?? "Dish",
+        quantity: parsedDeal.lineQuantities[menuItemId] ?? 1,
+        options: allowedOptions,
+      };
+    });
+    return {
+      id: deal.id as string,
+      title: (deal.title as string) ?? "Deal",
+      description: parsedDeal.description,
+      dealPrice: Number(deal.deal_price ?? 0),
+      badge: (deal.discount_label as string | null) ?? "Active deal",
+      dishNames: lines.map((line) => `${line.quantity}x ${line.itemName}`),
+      lines,
+    };
+  });
 }
 
 type PlaceOrderInput = {

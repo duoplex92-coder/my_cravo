@@ -9,7 +9,7 @@ export function ShellCard({ className, children }: ShellCardProps) {
   return (
     <div
       className={clsx(
-        "rounded-2xl border border-white/10 bg-slate-900/70 p-5 shadow-2xl shadow-black/30 backdrop-blur",
+        "rounded-2xl border border-neutral-150 bg-neutral-100 p-5 shadow-2xl shadow-black/10 backdrop-blur",
         className,
       )}
     >

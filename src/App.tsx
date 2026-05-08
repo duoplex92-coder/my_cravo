@@ -10,7 +10,7 @@ export function App() {
       <AppHeader tenantSlug={tenantSlug} isLoggedIn={Boolean(session)} role={role} />
       {loading ? (
         <div className="mx-auto max-w-7xl px-4 py-6 text-sm text-slate-300 md:px-8">
-          Connecting session...
+         Loading...
         </div>
       ) : null}
       <AppRouter />

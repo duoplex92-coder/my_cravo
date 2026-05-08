@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Phone } from "lucide-react";
 import { Link, NavLink, useNavigate } from "react-router-dom";
 import { signOut } from "@/lib/auth";
+import { getClientOrderProgress, getRestaurantOrdersForOwner } from "@/lib/api";
 import type { UserRole } from "@/types/domain";
 
 const restaurantLinks = [
@@ -30,6 +31,7 @@ export function AppHeader({ tenantSlug, isLoggedIn, role }: AppHeaderProps) {
   const [cartQty, setCartQty] = useState(0);
   const [cartItems, setCartItems] = useState<Array<{ id: string; name: string; quantity: number; unitPrice: number }>>([]);
   const [restaurantPhone, setRestaurantPhone] = useState("");
+  const [ongoingOrderCount, setOngoingOrderCount] = useState(0);
 
   useEffect(() => {
     const readCartQty = () => {
@@ -78,6 +80,105 @@ export function AppHeader({ tenantSlug, isLoggedIn, role }: AppHeaderProps) {
     };
   }, []);
 
+  useEffect(() => {
+    if (role === "restaurant") {
+      let mounted = true;
+
+      const refreshRestaurantOngoingOrders = async () => {
+        const result = await getRestaurantOrdersForOwner();
+        if (!mounted) return;
+        if (result.error) {
+          setOngoingOrderCount(0);
+          return;
+        }
+        const active = result.data.filter(
+          (order) => !["delivered", "cancelled"].includes(String(order.status ?? "").toLowerCase()),
+        ).length;
+        setOngoingOrderCount(active);
+      };
+
+      void refreshRestaurantOngoingOrders();
+      const interval = window.setInterval(() => {
+        void refreshRestaurantOngoingOrders();
+      }, 15000);
+      const onFocus = () => {
+        void refreshRestaurantOngoingOrders();
+      };
+      window.addEventListener("focus", onFocus);
+
+      return () => {
+        mounted = false;
+        window.clearInterval(interval);
+        window.removeEventListener("focus", onFocus);
+      };
+    }
+
+    if (!isCustomerSubdomain) {
+      setOngoingOrderCount(0);
+      return;
+    }
+
+    let mounted = true;
+
+    const refreshOngoingOrders = async () => {
+      const historyRaw = localStorage.getItem("cravo_client_orders");
+      if (!historyRaw) {
+        if (mounted) setOngoingOrderCount(0);
+        return;
+      }
+      let orderNumbers: string[] = [];
+      try {
+        const parsed = JSON.parse(historyRaw) as unknown;
+        orderNumbers = Array.isArray(parsed)
+          ? parsed.filter((item): item is string => typeof item === "string").slice(0, 20)
+          : [];
+      } catch {
+        orderNumbers = [];
+      }
+      if (orderNumbers.length === 0) {
+        if (mounted) setOngoingOrderCount(0);
+        return;
+      }
+
+      const profileRaw = localStorage.getItem("cravo_client_profile");
+      let customerEmail = "";
+      if (profileRaw) {
+        try {
+          const parsed = JSON.parse(profileRaw) as { email?: string };
+          customerEmail = parsed.email ?? "";
+        } catch {
+          customerEmail = "";
+        }
+      }
+
+      const results = await Promise.all(orderNumbers.map((orderNumber) => getClientOrderProgress(orderNumber, customerEmail)));
+      const resolved = results.filter((result) => !result.error && result.data);
+      const active = resolved.filter(
+        (result) => result.data && !["delivered", "cancelled"].includes(result.data.status),
+      ).length;
+      // Fallback: if status lookups fail (e.g. guest/RLS edge cases), still show pending history count.
+      const safeCount = resolved.length === 0 ? orderNumbers.length : active;
+      if (mounted) {
+        setOngoingOrderCount(safeCount);
+      }
+    };
+
+    void refreshOngoingOrders();
+    const interval = window.setInterval(() => {
+      void refreshOngoingOrders();
+    }, 20000);
+    const onFocus = () => {
+      void refreshOngoingOrders();
+    };
+    window.addEventListener("focus", onFocus);
+
+    return () => {
+      mounted = false;
+      window.clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [isCustomerSubdomain, role]);
+
   const cartTotal = cartItems.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
 
   return (
@@ -112,7 +213,14 @@ export function AppHeader({ tenantSlug, isLoggedIn, role }: AppHeaderProps) {
                   }`
                 }
               >
-                {link.label}
+                <span className="inline-flex items-center gap-1">
+                  <span>{link.label}</span>
+                  {link.to === "/restaurant/orders" && ongoingOrderCount > 0 ? (
+                    <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-semibold text-white">
+                      {ongoingOrderCount}
+                    </span>
+                  ) : null}
+                </span>
               </NavLink>
             ))}
             {isCustomerSubdomain ? (
@@ -148,12 +256,20 @@ export function AppHeader({ tenantSlug, isLoggedIn, role }: AppHeaderProps) {
                 Logout
               </button>
             ) : !isCustomerSubdomain ? (
-              <Link
-                to="/auth/login"
-                className="whitespace-nowrap rounded-full border border-violet-300/40 px-3 py-1.5 text-sm text-violet-100 hover:bg-violet-500/20"
-              >
-                Login
-              </Link>
+              <>
+                <Link
+                  to="/auth/login"
+                  className="whitespace-nowrap rounded-full border border-violet-300/40 px-3 py-1.5 text-sm text-violet-100 hover:bg-violet-500/20"
+                >
+                  Login
+                </Link>
+                <Link
+                  to="/auth/signup"
+                  className="whitespace-nowrap rounded-full border border-emerald-300/40 px-3 py-1.5 text-sm text-emerald-100 hover:bg-emerald-500/20"
+                >
+                  Signup
+                </Link>
+              </>
             ) : null}
           </nav>
         </div>

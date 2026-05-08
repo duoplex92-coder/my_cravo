@@ -97,7 +97,7 @@ export function RestaurantDashboardPage() {
 
   return (
     <main className="mx-auto grid max-w-7xl gap-6 px-4 py-8 md:grid-cols-12 md:px-8">
-      <Card className="p-4 md:col-span-9 md:p-5">
+      <Card className="p-4 md:col-span-8 md:p-5">
         <h1 className="text-2xl font-semibold">Restaurant Operations Dashboard</h1>
         <p className="mt-2 text-sm text-slate-300">
           Manage live orders, kitchen queue, and delivery riders.
@@ -307,7 +307,7 @@ export function RestaurantDashboardPage() {
         </div>
       </Card>
 
-      <Card className="fixed right-38 top-22 p-4 md:col-span-2 md:p-5">
+      <Card className="p-4 md:col-span-4 md:p-5">
         <h2 className="font-semibold">Subdomain & QR</h2>
         <p className="mt-2 break-all text-sm text-slate-300">
           {workspace ? workspace.subdomainUrl : "Loading subdomain..."}
